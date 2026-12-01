@@ -247,9 +247,9 @@ fun SessionReportScreen(
                 ) {
                     Text(
                         text = if (insight.isGeneratedByCloudAi) {
-                            "Analisis Korelasi (Gemini 2.5 Flash)"
+                            "Analisis Korelasi (dengan Gemini)"
                         } else {
-                            "Hasil Analisis (Offline)"
+                            "Hasil Analisis"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.primary,

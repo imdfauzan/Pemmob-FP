@@ -239,7 +239,7 @@ fun HomeDashboardScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = if (latest != null) "Skor Terakhir" else "Siap Belajar",
+                                text = if (latest != null) "Skor Terakhir" else "Mulai Pemantauan",
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontSize = 21.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -250,7 +250,7 @@ fun HomeDashboardScreen(
                                 text = if (latest != null) {
                                     "${latest.studyMode.displayName} · ${latest.statusLabel ?: statusLabelForScore(latest.overallScore)}"
                                 } else {
-                                    "Pemantauan 6 sensor real-time"
+                                    "Menggunakan 6 sensor real-time"
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = Color.White.copy(alpha = 0.84f),
@@ -258,7 +258,7 @@ fun HomeDashboardScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (uiState.preferences.isCalibrated) {
-                                    "Baseline 30 cm aktif"
+                                    "Baseline 30 cm"
                                 } else {
                                     "Ketuk ikon mata untuk kalibrasi 30 cm"
                                 },
@@ -441,7 +441,7 @@ fun HomeDashboardScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 PillButton(
-                    text = "Mulai Sesi Belajar",
+                    text = "Lakukan Pemantauan",
                     icon = Icons.Rounded.PlayArrow,
                     onClick = { onStartSession(uiState.selectedMode) },
                     containerColor = colors.primary,

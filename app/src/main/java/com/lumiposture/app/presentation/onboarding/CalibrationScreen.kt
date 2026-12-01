@@ -143,14 +143,9 @@ fun CalibrationScreen(
             }
             Column {
                 Text(
-                    text = if (fromSettings) "Kalibrasi Ulang Wajah" else "Persiapan LumiPosture",
+                    text = if (fromSettings) "Kalibrasi Ulang Wajah" else "Welcome to LumiPosture",
                     style = MaterialTheme.typography.headlineLarge,
                     color = colors.textHeading,
-                )
-                Text(
-                    text = "Edge AI & 6-Sensor Ergonomic Calibration",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
                 )
             }
         }
@@ -323,7 +318,7 @@ private fun PrivacyPermissionStep(
         }
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Seluruh pemrosesan frame kamera dan amplitudo mikrofon dijalankan langsung di RAM perangkat. Tidak ada foto, video, atau file audio yang pernah disimpan maupun dikirim ke server.",
+            text = "Seluruh pemrosesan dilakukan secara lokal. Tidak ada foto atau video yang disimpan ke server.",
             style = MaterialTheme.typography.bodyLarge,
             color = colors.textSecondary,
         )
@@ -331,14 +326,14 @@ private fun PrivacyPermissionStep(
 
         PermissionDetailRow(
             icon = Icons.Rounded.CameraFront,
-            title = "Kamera Depan (MediaPipe Face Landmarker)",
-            description = "Mengukur jarak iris ke layar, frekuensi kedipan mata, dan sudut anggukan kepala secara offline.",
+            title = "Kamera Depan",
+            description = "Mengukur jarak mata ke layar, frekuensi kedipan mata, dan sudut anggukan kepala.",
         )
         Spacer(modifier = Modifier.height(14.dp))
         PermissionDetailRow(
             icon = Icons.Rounded.GraphicEq,
-            title = "Mikrofon (Pengukur Desibel Ambien)",
-            description = "Membaca intensitas kebisingan ruangan dalam dB tanpa merekam atau menyimpan suara.",
+            title = "Mikrofon (Pengukur Desibel)",
+            description = "Mengukur intensitas kebisingan ruangan dalam dB.",
         )
     }
 
