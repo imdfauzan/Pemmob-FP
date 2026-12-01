@@ -134,6 +134,15 @@ fun LumiNavGraph(
                     onOpenReport = { sessionId ->
                         navController.navigate(LumiRoutes.report(sessionId))
                     },
+                    onQuickStartSession = {
+                        navController.navigate(LumiRoutes.HOME) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                 )
             }
 

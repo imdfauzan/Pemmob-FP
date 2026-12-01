@@ -45,7 +45,7 @@ fun LiveErgonomicGauge(
 
     val targetAccent = when {
         score >= 80 -> colors.optimal
-        score >= 60 -> colors.warning
+        score >= 60 -> colors.accentGold
         else -> colors.critical
     }
     val animatedAccent by animateColorAsState(

@@ -86,12 +86,25 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            Column(modifier = Modifier.statusBarsPadding()) {
-                Text(
-                    text = "Setelan",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = colors.textPrimary,
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "Setelan",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = colors.textHeading,
+                    )
+                    Text(
+                        text = "API key, kalibrasi, dan kontrol 6 sensor",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                    )
+                }
             }
         }
 

@@ -76,9 +76,9 @@ fun GlassSurface(
         else -> colors.glassBorder
     }
     val fallbackBackground = when {
-        isDarkOverlay -> Color(0xD912151C)
-        colors.isDark -> Color(0xEB181C26)
-        else -> Color(0xF0FFFFFF)
+        isDarkOverlay -> Color(0xD9011638)
+        colors.isDark -> Color(0xEB141414)
+        else -> Color(0xF5FFFFFF)
     }
 
     val blurStyle = remember(tintColor) {
@@ -91,10 +91,10 @@ fun GlassSurface(
     val useRealBlur = (hazeState != null) && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
     val baseModifier = if (!colors.isDark && !isDarkOverlay) {
         modifier.shadow(
-            elevation = 6.dp,
+            elevation = 8.dp,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.06f),
-            spotColor = Color.Black.copy(alpha = 0.06f),
+            ambientColor = colors.deepNavy.copy(alpha = 0.06f),
+            spotColor = colors.deepNavy.copy(alpha = 0.06f),
         )
     } else {
         modifier
@@ -248,7 +248,7 @@ fun <T> PillSegmentedControl(
     val trackModifier = if (isDarkOverlay) {
         modifier.height(48.dp)
     } else {
-        val trackBg = if (colors.isDark) Color(0xFF1A1F2B) else Color(0xFFF2F5FA)
+        val trackBg = if (colors.isDark) colors.surfaceVariant else colors.canvas
         modifier
             .height(48.dp)
             .clip(PillShape)

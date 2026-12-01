@@ -26,7 +26,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lumiposture.app.data.sensor.FaceLandmarkerHelper
 import com.lumiposture.app.domain.model.NormalizedPoint
-import com.lumiposture.app.presentation.theme.DarkPrimary
+import com.lumiposture.app.presentation.theme.PaletteSunGold
 import java.util.concurrent.Executors
 import kotlin.math.max
 
@@ -150,16 +150,16 @@ fun CameraPreviewWithMesh(
                 listOfNotNull(leftIris, rightIris).forEach { iris ->
                     val center = mapPoint(iris)
                     drawCircle(
-                        color = DarkPrimary,
+                        color = PaletteSunGold,
                         radius = 5.dp.toPx(),
                         center = center,
-                        style = Stroke(width = 1.5.dp.toPx()),
+                        style = Stroke(width = 1.6.dp.toPx()),
                     )
                 }
 
                 if (leftIris != null && rightIris != null) {
                     drawLine(
-                        color = DarkPrimary.copy(alpha = 0.6f),
+                        color = PaletteSunGold.copy(alpha = 0.65f),
                         start = mapPoint(leftIris),
                         end = mapPoint(rightIris),
                         strokeWidth = 1.2.dp.toPx(),

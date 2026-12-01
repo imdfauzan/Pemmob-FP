@@ -145,7 +145,7 @@ fun CalibrationScreen(
                 Text(
                     text = if (fromSettings) "Kalibrasi Ulang Wajah" else "Persiapan LumiPosture",
                     style = MaterialTheme.typography.headlineLarge,
-                    color = colors.textPrimary,
+                    color = colors.textHeading,
                 )
                 Text(
                     text = "Edge AI & 6-Sensor Ergonomic Calibration",

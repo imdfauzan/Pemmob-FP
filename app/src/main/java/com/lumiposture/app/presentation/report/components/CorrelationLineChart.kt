@@ -102,13 +102,13 @@ fun CorrelationLineChart(
 
         val line1Color = when (selectedMode) {
             ChartMetricMode.SCORE -> colors.primary
-            ChartMetricMode.BLINK_AND_LUX -> colors.optimal
-            ChartMetricMode.NECK_AND_NOISE -> colors.warning
+            ChartMetricMode.BLINK_AND_LUX -> colors.primary
+            ChartMetricMode.NECK_AND_NOISE -> if (colors.isDark) colors.primary else colors.deepNavy
         }
         val line2Color = when (selectedMode) {
             ChartMetricMode.SCORE -> colors.primary
-            ChartMetricMode.BLINK_AND_LUX -> colors.primary
-            ChartMetricMode.NECK_AND_NOISE -> colors.critical
+            ChartMetricMode.BLINK_AND_LUX -> colors.accentGold
+            ChartMetricMode.NECK_AND_NOISE -> colors.accentGold
         }
 
         ProvideVicoTheme(theme = rememberM3VicoTheme()) {
@@ -152,12 +152,12 @@ fun CorrelationLineChart(
                     ChartLegendItem("Skor Ergonomi (0-100)", colors.primary)
                 }
                 ChartMetricMode.BLINK_AND_LUX -> {
-                    ChartLegendItem("Kedipan (BPM)", colors.optimal)
-                    ChartLegendItem("Cahaya (x10 Lux)", colors.primary)
+                    ChartLegendItem("Kedipan (BPM)", colors.primary)
+                    ChartLegendItem("Cahaya (x10 Lux)", colors.accentGold)
                 }
                 ChartMetricMode.NECK_AND_NOISE -> {
-                    ChartLegendItem("Sudut Leher (deg)", colors.warning)
-                    ChartLegendItem("Kebisingan (dB)", colors.critical)
+                    ChartLegendItem("Sudut Leher (deg)", if (colors.isDark) colors.primary else colors.deepNavy)
+                    ChartLegendItem("Kebisingan (dB)", colors.accentGold)
                 }
             }
         }

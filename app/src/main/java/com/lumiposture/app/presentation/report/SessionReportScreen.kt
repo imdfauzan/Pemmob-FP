@@ -1,6 +1,7 @@
 package com.lumiposture.app.presentation.report
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircleOutline
@@ -29,6 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -41,6 +46,7 @@ import com.lumiposture.app.presentation.home.scoreToStatus
 import com.lumiposture.app.presentation.home.statusLabelForScore
 import com.lumiposture.app.presentation.report.components.CorrelationLineChart
 import com.lumiposture.app.presentation.session.components.LiveErgonomicGauge
+import com.lumiposture.app.presentation.theme.GlassCardShape
 import com.lumiposture.app.presentation.theme.LumiTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -79,86 +85,108 @@ fun SessionReportScreen(
             .fillMaxSize()
             .background(colors.canvas)
             .navigationBarsPadding(),
-        contentPadding = PaddingValues(
-            start = 20.dp,
-            end = 20.dp,
-            top = 12.dp,
-            bottom = 32.dp,
-        ),
+        contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Curved Royal Cobalt Header + Overlapping Hero Score Card
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IconButton(onClick = onNavigateBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = colors.textPrimary,
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Hasil Pengecekan",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = "$dateStr · ${session.studyMode.displayName}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                    )
-                }
-            }
-        }
-
-        // Overall Score & Summary Card
-        item {
-            LumiCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp)
+                        .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
+                        .background(colors.heroBlue)
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        StatusPillTag(
-                            status = scoreToStatus(session.overallScore),
-                            label = insight?.statusLabel ?: statusLabelForScore(session.overallScore),
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Kembali",
+                                tint = Color.White,
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Hasil Pengecekan",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "$dateStr · ${session.studyMode.displayName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.78f),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 110.dp)
+                        .shadow(
+                            elevation = if (colors.isDark) 0.dp else 8.dp,
+                            shape = GlassCardShape,
+                            ambientColor = colors.deepNavy.copy(alpha = 0.08f),
+                            spotColor = colors.deepNavy.copy(alpha = 0.08f),
                         )
-                        TabularMetricText(
-                            text = "$durationMins menit sesi",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.textPrimary,
-                        )
-                        TabularMetricText(
-                            text = "${session.totalWarningsTriggered} intervensi terpicu",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
+                        .clip(GlassCardShape)
+                        .background(colors.cardSurface, GlassCardShape)
+                        .border(0.75.dp, colors.subtleOutline, GlassCardShape)
+                        .padding(20.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusPillTag(
+                                status = scoreToStatus(session.overallScore),
+                                label = insight?.statusLabel ?: statusLabelForScore(session.overallScore),
+                            )
+                            TabularMetricText(
+                                text = "$durationMins menit sesi",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.textHeading,
+                            )
+                            TabularMetricText(
+                                text = "${session.totalWarningsTriggered} intervensi terpicu",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                            )
+                        }
+                        LiveErgonomicGauge(
+                            score = session.overallScore,
+                            size = 114.dp,
                         )
                     }
-                    LiveErgonomicGauge(
-                        score = session.overallScore,
-                        size = 118.dp,
-                    )
                 }
             }
         }
 
         // 5-Sensor Averages Card
         item {
-            LumiCard {
+            LumiCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+            ) {
                 Text(
                     text = "Data Rata-Rata 6 Sensor",
                     style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary,
+                    color = colors.textHeading,
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
@@ -183,7 +211,11 @@ fun SessionReportScreen(
 
         // Vico Correlation Line Chart Card
         item {
-            LumiCard {
+            LumiCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+            ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -208,7 +240,11 @@ fun SessionReportScreen(
         // AI Analytical Insight Card
         if (insight != null) {
             item {
-                LumiCard {
+                LumiCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                ) {
                     Text(
                         text = if (insight.isGeneratedByCloudAi) {
                             "Analisis Korelasi (Gemini 2.5 Flash)"

@@ -15,8 +15,10 @@ import androidx.core.view.WindowCompat
 private val LumiLightColorScheme = lightColorScheme(
     primary = LightPrimary,
     onPrimary = Color.White,
-    secondary = LightTextSecondary,
-    onSecondary = Color.White,
+    secondary = PaletteSunGold,
+    onSecondary = PaletteDeepNavy,
+    tertiary = PaletteDeepNavy,
+    onTertiary = Color.White,
     background = LightCanvas,
     onBackground = LightTextPrimary,
     surface = LightCardSurface,
@@ -30,9 +32,11 @@ private val LumiLightColorScheme = lightColorScheme(
 
 private val LumiDarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
-    onPrimary = Color(0xFF061533),
-    secondary = DarkTextSecondary,
-    onSecondary = DarkCanvas,
+    onPrimary = Color.White,
+    secondary = PaletteSunGold,
+    onSecondary = PaletteDeepNavy,
+    tertiary = PaletteRoyalBlue,
+    onTertiary = Color.White,
     background = DarkCanvas,
     onBackground = DarkTextPrimary,
     surface = DarkCardSurface,
@@ -40,7 +44,7 @@ private val LumiDarkColorScheme = darkColorScheme(
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkTextSecondary,
     error = DarkCritical,
-    onError = Color(0xFF2D0707),
+    onError = PaletteCharcoal,
     outline = DarkOutlineSubtle,
 )
 

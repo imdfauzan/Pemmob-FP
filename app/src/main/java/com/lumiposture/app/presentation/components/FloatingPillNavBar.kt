@@ -78,11 +78,11 @@ fun FloatingPillNavBar(
                 BottomNavTab.entries.forEach { tab ->
                     val selected = currentRoute == tab.route
                     val contentColor by animateColorAsState(
-                        targetValue = if (selected) colors.primary else colors.textSecondary,
+                        targetValue = if (selected) colors.primary else colors.textTertiary,
                         label = "navTabColor",
                     )
                     val pillBg by animateColorAsState(
-                        targetValue = if (selected) colors.primary.copy(alpha = 0.12f) else Color.Transparent,
+                        targetValue = if (selected) colors.primary.copy(alpha = 0.11f) else Color.Transparent,
                         label = "navTabBg",
                     )
 
