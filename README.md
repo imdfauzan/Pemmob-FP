@@ -4,6 +4,16 @@
 
 LumiPosture adalah aplikasi Android *digital health* dan *assistive ergonomics* berbasis **Sensor Fusion** dan **Hybrid AI** (*Pre-Trained On-Device Vision AI* + *Gemini Analytical AI*) untuk membantu pengguna menjaga kesehatan mata dan postur tulang leher secara *real-time* selama menggunakan HP.
 
+## Screenshots
+
+| Home Screen | History | AI Analysis |
+| :---: | :---: | :---: |
+| ![Home Screen](images/home.jpeg) | ![History](images/riwayat.jpeg) | ![AI Analysis](images/analisis-ai.jpeg) |
+
+| Setting (API Key) | Setting (Sensor) |
+| :---: | :---: |
+| ![Setting API Key](images/setting-apikey.jpeg) | ![Setting Sensor](images/setting-sensor.jpeg) |
+
 ---
 
 ## 1. Problem Statement
