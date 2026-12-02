@@ -38,6 +38,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".facefix"
+            resValue("string", "app_name", "LumiPosture FaceFix")
+        }
         release {
             optimization {
                 enable = false
@@ -53,6 +57,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     androidResources {

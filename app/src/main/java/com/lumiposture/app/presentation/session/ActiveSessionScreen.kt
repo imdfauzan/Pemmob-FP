@@ -122,11 +122,6 @@ fun ActiveSessionScreen(
             if (hasCameraPermission && prefs.enableFrontCamera) {
                 CameraPreviewWithMesh(
                     faceLandmarkerHelper = viewModel.faceLandmarkerHelper,
-                    landmarks = snapshot.landmarkPoints,
-                    leftIris = snapshot.leftIrisPoint,
-                    rightIris = snapshot.rightIrisPoint,
-                    frameWidth = snapshot.frameWidth,
-                    frameHeight = snapshot.frameHeight,
                     showMeshOverlay = uiState.showMeshOverlay && uiState.showCameraPreview,
                     isActive = !uiState.isEndingSession && prefs.enableFrontCamera,
                     modifier = Modifier.fillMaxSize(),

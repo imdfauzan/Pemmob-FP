@@ -180,11 +180,6 @@ fun CalibrationScreen(
             ) {
                 CameraPreviewWithMesh(
                     faceLandmarkerHelper = viewModel.faceLandmarkerHelper,
-                    landmarks = vision.landmarkPoints,
-                    leftIris = vision.leftIrisPoint,
-                    rightIris = vision.rightIrisPoint,
-                    frameWidth = vision.frameWidth,
-                    frameHeight = vision.frameHeight,
                     showMeshOverlay = true,
                     isActive = true,
                     modifier = Modifier

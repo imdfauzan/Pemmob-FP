@@ -1,13 +1,16 @@
+@file:androidx.annotation.OptIn(androidx.camera.view.TransformExperimental::class)
+
 package com.lumiposture.app.data.sensor
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
+import androidx.camera.view.transform.ImageProxyTransformFactory
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
@@ -27,6 +30,12 @@ class FaceLandmarkerHelper @Inject constructor(
     private val _telemetryFlow = MutableStateFlow(VisionTelemetry())
     val telemetryFlow: StateFlow<VisionTelemetry> = _telemetryFlow.asStateFlow()
 
+    private val _overlayFlow = MutableStateFlow<FaceOverlayFrame?>(null)
+    val overlayFlow: StateFlow<FaceOverlayFrame?> = _overlayFlow.asStateFlow()
+    private val transformFactory = ImageProxyTransformFactory().apply {
+        isUsingRotationDegrees = true
+    }
+
     private var faceLandmarker: FaceLandmarker? = null
 
     @Volatile
@@ -35,20 +44,12 @@ class FaceLandmarkerHelper @Inject constructor(
     @Volatile
     private var lastSentTimestampMs: Long = 0L
 
-    @Volatile
-    private var currentRotatedWidth: Int = 480
-
-    @Volatile
-    private var currentRotatedHeight: Int = 640
-
     private var sessionStartMs: Long = 0L
     private var wasEyeClosed: Boolean = false
     private var closedStartMs: Long = 0L
     private var totalBlinks: Int = 0
     private val blinkTimestamps = ArrayDeque<Long>()
     private val frameTimestamps = ArrayDeque<Long>()
-
-    private var reusableBitmap: Bitmap? = null
 
     @Synchronized
     fun initialize() {
@@ -60,17 +61,13 @@ class FaceLandmarkerHelper @Inject constructor(
 
             val options = FaceLandmarker.FaceLandmarkerOptions.builder()
                 .setBaseOptions(baseOptions)
-                .setRunningMode(RunningMode.LIVE_STREAM)
+                .setRunningMode(RunningMode.VIDEO)
                 .setNumFaces(1)
                 .setMinFaceDetectionConfidence(0.5f)
                 .setMinFacePresenceConfidence(0.5f)
                 .setMinTrackingConfidence(0.5f)
                 .setOutputFaceBlendshapes(true)
                 .setOutputFacialTransformationMatrixes(true)
-                .setResultListener(::onFaceLandmarkerResult)
-                .setErrorListener { error ->
-                    Log.w(TAG, "MediaPipe error: ${error.message}")
-                }
                 .build()
 
             faceLandmarker = FaceLandmarker.createFromOptions(context, options)
@@ -88,8 +85,10 @@ class FaceLandmarkerHelper @Inject constructor(
         blinkTimestamps.clear()
         frameTimestamps.clear()
         _telemetryFlow.value = VisionTelemetry()
+        _overlayFlow.value = null
     }
 
+    @Synchronized
     fun analyzeImageProxy(imageProxy: ImageProxy) {
         val landmarker = faceLandmarker
         val nowMs = SystemClock.uptimeMillis()
@@ -101,15 +100,17 @@ class FaceLandmarkerHelper @Inject constructor(
         lastAnalyzedTimestampMs = nowMs
 
         val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-        val srcWidth = imageProxy.width
-        val srcHeight = imageProxy.height
-        val rotated90or270 = (rotationDegrees == 90) || (rotationDegrees == 270)
-        currentRotatedWidth = if (rotated90or270) srcHeight else srcWidth
-        currentRotatedHeight = if (rotated90or270) srcWidth else srcHeight
-
-        val bitmap = try {
-            extractBitmapFromRgbaProxy(imageProxy)
+        val (bitmap, sourceTransform) = try {
+            val transform = transformFactory.getOutputTransform(imageProxy)
+            val raw = extractBitmapFromRgbaProxy(imageProxy)
+            val upright = Bitmap.createBitmap(
+                raw, 0, 0, raw.width, raw.height,
+                Matrix().apply { postRotate(rotationDegrees.toFloat()) }, true,
+            )
+            if (upright !== raw) raw.recycle()
+            upright to transform
         } catch (t: Throwable) {
+            _overlayFlow.value = null
             Log.w(TAG, "Frame conversion error", t)
             null
         } finally {
@@ -117,17 +118,28 @@ class FaceLandmarkerHelper @Inject constructor(
         } ?: return
 
         val mpImage = BitmapImageBuilder(bitmap).build()
-        val processingOptions = ImageProcessingOptions.builder()
-            .setRotationDegrees(rotationDegrees)
-            .build()
-
         val monotonicTs = maxOf(nowMs, lastSentTimestampMs + 1L)
         lastSentTimestampMs = monotonicTs
 
         runCatching {
-            landmarker.detectAsync(mpImage, processingOptions, monotonicTs)
+            // Run on CameraX's single analysis executor; pixels and transform belong to this frame.
+            val result = landmarker.detectForVideo(mpImage, monotonicTs)
+            onFaceLandmarkerResult(result, bitmap.width, bitmap.height)
+            val telemetry = _telemetryFlow.value
+            _overlayFlow.value = if (telemetry.faceDetected) FaceOverlayFrame(
+                landmarks = telemetry.landmarkPoints,
+                leftIris = telemetry.leftIrisPoint,
+                rightIris = telemetry.rightIrisPoint,
+                width = bitmap.width,
+                height = bitmap.height,
+                sourceTransform = sourceTransform,
+            ) else null
         }.onFailure {
-            Log.w(TAG, "detectAsync error: ${it.message}")
+            _overlayFlow.value = null
+            Log.w(TAG, "Face detection error", it)
+        }.also {
+            mpImage.close()
+            bitmap.recycle()
         }
     }
 
@@ -136,10 +148,7 @@ class FaceLandmarkerHelper @Inject constructor(
         val height = imageProxy.height
         val plane = imageProxy.planes[0]
         if ((imageProxy.planes.size == 1) && (plane.pixelStride == 4) && (plane.rowStride == width * 4)) {
-            val bmp = reusableBitmap?.takeIf { it.width == width && it.height == height }
-                ?: androidx.core.graphics.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-                    reusableBitmap = it
-                }
+            val bmp = androidx.core.graphics.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             plane.buffer.rewind()
             bmp.copyPixelsFromBuffer(plane.buffer)
             return bmp
@@ -147,7 +156,7 @@ class FaceLandmarkerHelper @Inject constructor(
         return imageProxy.toBitmap()
     }
 
-    private fun onFaceLandmarkerResult(result: FaceLandmarkerResult, @Suppress("UNUSED_PARAMETER") input: com.google.mediapipe.framework.image.MPImage) {
+    private fun onFaceLandmarkerResult(result: FaceLandmarkerResult, frameWidth: Int, frameHeight: Int) {
         val ts = result.timestampMs()
         if (sessionStartMs == 0L) sessionStartMs = ts
 
@@ -176,8 +185,8 @@ class FaceLandmarkerHelper @Inject constructor(
         }
 
         val faceLandmarks = landmarksList[0]
-        val rotW = currentRotatedWidth.toFloat()
-        val rotH = currentRotatedHeight.toFloat()
+        val rotW = frameWidth.toFloat()
+        val rotH = frameHeight.toFloat()
 
         // Iris landmarks 468 (left iris) & 473 (right iris)
         var ipdPx = 0f
@@ -285,8 +294,8 @@ class FaceLandmarkerHelper @Inject constructor(
             landmarkPoints = overlayPoints,
             leftIrisPoint = leftIris,
             rightIrisPoint = rightIris,
-            frameWidth = currentRotatedWidth,
-            frameHeight = currentRotatedHeight,
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
             inferenceFps = fps,
             timestampMs = ts,
         )
@@ -296,13 +305,13 @@ class FaceLandmarkerHelper @Inject constructor(
     fun close() {
         runCatching { faceLandmarker?.close() }
         faceLandmarker = null
-        reusableBitmap = null
+        _overlayFlow.value = null
     }
 
     companion object {
         private const val TAG = "FaceLandmarkerHelper"
         private const val MODEL_ASSET_PATH = "face_landmarker.task"
-        private const val FRAME_THROTTLE_MS = 150L
+        private const val FRAME_THROTTLE_MS = 100L
 
         // Minimal biometric landmarks: face contour, eyebrows, eyes, nose bridge
         private val MINIMAL_MESH_INDICES = listOf(
