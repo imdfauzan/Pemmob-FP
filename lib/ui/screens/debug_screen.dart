@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../ai/assistant_providers.dart';
+import '../../ai/gemini_config.dart';
 import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/building_providers.dart';
@@ -73,6 +75,8 @@ class DebugScreen extends ConsumerWidget {
             ),
           const SizedBox(height: 12),
           const _CalibrationAndSimulationCard(),
+          const SizedBox(height: 12),
+          const _GeminiConfigCard(),
         ],
       ),
     );
@@ -344,6 +348,175 @@ class _PositionSummaryText extends StatelessWidget {
           '${positioning.barometerDeltaHpa != null ? ' • dp ${positioning.barometerDeltaHpa! >= 0 ? '+' : ''}${positioning.barometerDeltaHpa!.toStringAsFixed(2)} hPa' : ''}',
         ),
       ],
+    );
+  }
+}
+
+class _GeminiConfigCard extends ConsumerStatefulWidget {
+  const _GeminiConfigCard();
+
+  @override
+  ConsumerState<_GeminiConfigCard> createState() => _GeminiConfigCardState();
+}
+
+class _GeminiConfigCardState extends ConsumerState<_GeminiConfigCard> {
+  final TextEditingController _controller = TextEditingController();
+  bool _obscureKey = true;
+  bool _syncedInitial = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final keyState = ref.watch(geminiKeyProvider);
+    final isTesting = keyState.status == GeminiKeyStatus.testing;
+
+    if (keyState.loaded && !_syncedInitial) {
+      _syncedInitial = true;
+      if (keyState.hasKey && _controller.text.isEmpty) {
+        _controller.text = keyState.apiKey;
+      }
+    }
+
+    final (statusLabel, statusColor) = switch (keyState.status) {
+      GeminiKeyStatus.unset => ('Belum diatur', Colors.orange.shade800),
+      GeminiKeyStatus.savedUnverified => ('Tersimpan', AppTheme.seedColor),
+      GeminiKeyStatus.testing => ('Sedang diuji...', AppTheme.seedColor),
+      GeminiKeyStatus.verified => ('Berhasil', Colors.green.shade700),
+      GeminiKeyStatus.failed => ('Gagal', Theme.of(context).colorScheme.error),
+    };
+
+    return GlassPill(
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.key_rounded,
+                size: 18,
+                color: AppTheme.seedColor,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Konfigurasi Gemini',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: statusColor.withValues(alpha: 0.14),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: statusColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Model aktif: ${GeminiConfig.defaultModelName}. Key disimpan secara aman di perangkat ini.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _controller,
+            enabled: !isTesting,
+            obscureText: _obscureKey,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'Gemini API Key',
+              hintText: 'Masukkan API key Gemini...',
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              isDense: true,
+              suffixIcon: IconButton(
+                tooltip: _obscureKey ? 'Tampilkan key' : 'Sembunyikan key',
+                icon: Icon(
+                  _obscureKey
+                      ? Icons.visibility_rounded
+                      : Icons.visibility_off_rounded,
+                ),
+                onPressed: () => setState(() => _obscureKey = !_obscureKey),
+              ),
+            ),
+          ),
+          if (keyState.statusMessage != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isTesting)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2, right: 8),
+                    child: SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                Expanded(
+                  child: Text(
+                    keyState.statusMessage!,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: statusColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: isTesting
+                      ? null
+                      : () async {
+                          await ref
+                              .read(geminiKeyProvider.notifier)
+                              .saveAndTestKey(_controller.text);
+                        },
+                  icon: const Icon(Icons.verified_user_rounded, size: 18),
+                  label: const Text('Simpan & Uji Koneksi'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: isTesting
+                    ? null
+                    : () async {
+                        _controller.clear();
+                        await ref.read(geminiKeyProvider.notifier).deleteKey();
+                      },
+                child: const Text('Hapus Key'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

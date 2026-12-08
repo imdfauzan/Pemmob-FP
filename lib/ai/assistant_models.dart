@@ -68,6 +68,7 @@ class AssistantChatState {
     List<AssistantMessage> messages = const [],
     List<Map<String, dynamic>> geminiHistory = const [],
     this.historyModelName,
+    this.historyKeyEpoch = 0,
     this.isLoading = false,
     this.lastError,
     this.navigationEpoch = 0,
@@ -84,6 +85,10 @@ class AssistantChatState {
   /// protocol history without discarding visible UI messages.
   final String? historyModelName;
 
+  /// Key epoch that produced [geminiHistory], so replacing/deleting the API key
+  /// resets protocol history without discarding visible UI messages.
+  final int historyKeyEpoch;
+
   final bool isLoading;
   final String? lastError;
 
@@ -95,6 +100,7 @@ class AssistantChatState {
     List<AssistantMessage>? messages,
     List<Map<String, dynamic>>? geminiHistory,
     String? historyModelName,
+    int? historyKeyEpoch,
     bool? isLoading,
     String? lastError,
     bool clearError = false,
@@ -104,6 +110,7 @@ class AssistantChatState {
       messages: messages ?? this.messages,
       geminiHistory: geminiHistory ?? this.geminiHistory,
       historyModelName: historyModelName ?? this.historyModelName,
+      historyKeyEpoch: historyKeyEpoch ?? this.historyKeyEpoch,
       isLoading: isLoading ?? this.isLoading,
       lastError: clearError ? null : (lastError ?? this.lastError),
       navigationEpoch: navigationEpoch ?? this.navigationEpoch,

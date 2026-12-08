@@ -39,9 +39,9 @@ class GeminiApiException implements Exception {
         GeminiErrorKind.serverError ||
         GeminiErrorKind.rateLimited ||
         GeminiErrorKind.modelUnavailable ||
+        GeminiErrorKind.unauthorized ||
         GeminiErrorKind.missingApiKey =>
           true,
-        GeminiErrorKind.unauthorized ||
         GeminiErrorKind.invalidResponse ||
         GeminiErrorKind.toolRoundLimitReached =>
           false,
@@ -106,6 +106,78 @@ class GeminiRestClient {
 
   bool get hasApiKey => apiKey.trim().isNotEmpty;
 
+  /// Sends a single minimal text request (`"Balas singkat: OK"`) to verify
+  /// that [apiKey] and [modelName] are accepted by the Gemini API.
+  ///
+  /// Throws [GeminiApiException] with a sanitized, categorized error on failure.
+  Future<void> testConnection() async {
+    if (!hasApiKey) {
+      throw const GeminiApiException(
+        kind: GeminiErrorKind.missingApiKey,
+        userMessage: 'Atur API key di Debug & Kalibrasi.',
+      );
+    }
+
+    final payload = <String, dynamic>{
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': 'Balas singkat satu kata: OK'},
+          ],
+        },
+      ],
+    };
+
+    http.Response response;
+    try {
+      response = await _httpClient
+          .post(
+            endpointUri,
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const GeminiApiException(
+        kind: GeminiErrorKind.timeout,
+        userMessage: 'Koneksi ke Gemini timeout (20 detik).',
+      );
+    } on SocketException {
+      throw const GeminiApiException(
+        kind: GeminiErrorKind.network,
+        userMessage: 'Tidak ada koneksi internet untuk menguji Gemini.',
+      );
+    } on http.ClientException {
+      throw const GeminiApiException(
+        kind: GeminiErrorKind.network,
+        userMessage: 'Gagal terhubung ke server Gemini.',
+      );
+    }
+
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _mapHttpError(response.statusCode, response.body);
+    }
+
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Root JSON bukan objek');
+      }
+      _extractModelContent(decoded);
+    } on GeminiApiException {
+      rethrow;
+    } catch (_) {
+      throw const GeminiApiException(
+        kind: GeminiErrorKind.invalidResponse,
+        userMessage: 'Respons JSON dari server Gemini tidak valid.',
+      );
+    }
+  }
+
   /// Sends [userMessage] along with prior [history] and runs up to [maxToolRounds]
   /// function-calling turns using [executor].
   Future<GeminiTurnResult> sendMessage({
@@ -116,8 +188,7 @@ class GeminiRestClient {
     if (!hasApiKey) {
       throw const GeminiApiException(
         kind: GeminiErrorKind.missingApiKey,
-        userMessage:
-            'GEMINI_API_KEY belum dikonfigurasi (--dart-define-from-file=env.json).',
+        userMessage: 'Atur API key di Debug & Kalibrasi.',
       );
     }
 
@@ -292,7 +363,7 @@ class GeminiRestClient {
         kind: GeminiErrorKind.unauthorized,
         statusCode: statusCode,
         userMessage:
-            'Akses Gemini ditolak (HTTP $statusCode). Periksa GEMINI_API_KEY di env.json.',
+            'Autentikasi Gemini gagal (HTTP $statusCode). Periksa API key di Debug & Kalibrasi. Pencarian lokal aktif.',
       );
     }
     if (statusCode == 404) {
@@ -308,7 +379,7 @@ class GeminiRestClient {
         kind: GeminiErrorKind.rateLimited,
         statusCode: statusCode,
         userMessage:
-            'Batas permintaan Gemini tercapai (HTTP 429). Menggunakan pencarian lokal sementara.',
+            'Kuota Gemini tercapai (HTTP 429). Pencarian lokal aktif sementara.',
       );
     }
     if (statusCode >= 500) {

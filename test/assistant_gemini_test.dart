@@ -121,23 +121,9 @@ void main() {
     router = AStarRouter(building);
   });
 
-  group('GeminiConfig key priority', () {
-    test('prefers --dart-define/env override over shared demo default key', () {
-      expect(
-        GeminiConfig.resolveApiKey(
-          envOverride: 'PERSONAL_KEY',
-          defaultKey: 'DEMO_DEFAULT',
-        ),
-        'PERSONAL_KEY',
-      );
-      expect(
-        GeminiConfig.resolveApiKey(
-          envOverride: '   ',
-          defaultKey: 'DEMO_DEFAULT',
-        ),
-        'DEMO_DEFAULT',
-      );
-      expect(GeminiConfig.effectiveApiKey.isNotEmpty, isTrue);
+  group('GeminiConfig model default', () {
+    test('uses verified default model gemini-3.5-flash-lite', () {
+      expect(GeminiConfig.defaultModelName, 'gemini-3.5-flash-lite');
       expect(GeminiRestClient.modelName, 'gemini-3.5-flash-lite');
     });
   });

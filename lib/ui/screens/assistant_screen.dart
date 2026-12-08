@@ -70,7 +70,14 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
         child: Column(
           children: [
             _AssistantHeader(hasApiKey: hasApiKey),
-            if (chatState.lastError != null) ...[
+            if (!hasApiKey) ...[
+              const SizedBox(height: 8),
+              _MissingKeyBanner(
+                onOpenDebug: () => ref
+                    .read(selectedTabProvider.notifier)
+                    .select(AppTab.debug),
+              ),
+            ] else if (chatState.lastError != null) ...[
               const SizedBox(height: 8),
               _StatusNoticeBanner(message: chatState.lastError!),
             ],
@@ -173,6 +180,54 @@ class _AssistantHeader extends StatelessWidget {
                         : Colors.orange.shade900,
                   ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MissingKeyBanner extends StatelessWidget {
+  const _MissingKeyBanner({required this.onOpenDebug});
+
+  final VoidCallback onOpenDebug;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: Colors.orange.shade800.withValues(alpha: 0.12),
+        border: Border.all(
+          color: Colors.orange.shade800.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.key_off_rounded,
+            size: 16,
+            color: Colors.orange.shade900,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Atur API key di Debug & Kalibrasi untuk memakai Gemini. Pencarian lokal tetap aktif.',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: Colors.orange.shade900,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ),
+          TextButton(
+            onPressed: onOpenDebug,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text('Atur'),
           ),
         ],
       ),
