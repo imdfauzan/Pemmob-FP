@@ -109,3 +109,60 @@ Aturan: jawab dalam Bahasa Indonesia, singkat; jangan mengarang tempat atau jara
 | Deteksi lantai | 5 kali naik/turun |  |
 | OCR | Tiap papan 3 kali |  |
 | Chat | 10 kalimat berbeda |  |
+
+## Prompt Bertahap
+
+### Prompt 0 — Konteks dan kerangka (SUDAH)
+
+```
+Baca docs/PRD.md dan assets/building.json sampai paham. Buat aplikasi Flutter Android "NavBuilding" sesuai PRD.
+Aturan: kerjakan hanya tahap yang aku minta; jangan ubah data building.json tanpa bertanya; pakai versi stabil terbaru paket dan cek di pub.dev; setelah tiap tahap jalankan flutter analyze dan flutter test, perbaiki error, lalu berhenti dan beri langkah uji di HP.
+Tahap ini: struktur folder (core, data, sensors, positioning, routing, ai, ui), Riverpod, navigasi 5 layar kosong, model dan loader building.json, izin Android (CAMERA, ACTIVITY_RECOGNITION, INTERNET, VIBRATE).
+```
+
+### Prompt 1 — Sensor dan panel debug (SUDAH)
+
+```
+Buat EventChannel Kotlin untuk TYPE_STEP_DETECTOR, TYPE_GAME_ROTATION_VECTOR (yaw derajat, searah jarum jam), TYPE_ROTATION_VECTOR (azimuth kompas), TYPE_PRESSURE, TYPE_ACCELEROMETER, TYPE_MAGNETIC_FIELD. Minta izin ACTIVITY_RECOGNITION saat runtime. Matikan listener saat tidak dipakai.
+Layar Debug: semua nilai live, penghitung langkah, status sensor tersedia/tidak, peringatan jika kuat medan magnet di luar 25-65 uT.
+```
+
+### Prompt 2 — Peta dan rute
+
+```
+Baca `docs\NavBuilding PRD.md`.
+Layar Peta: flutter_map + ubin OSM (userAgentPackageName diisi, atribusi tampil, maxNativeZoom 19, maxZoom 22). Gambar koridor, batas gedung, penanda pintu dan label dari building.json, pemilih lantai 7/9.
+Buat A* antar node sesuai PRD bagian 9 (heuristik jarak horizontal). Pilih asal dan tujuan, gambar rute per lantai.
+Tulis unit test: L7_701->L7_703 = 35.2 m; L7_701->L7_WC = 38.4 m; L7_701->L9_904 lewat LIFT1 dengan jarak jalan 47.2 m.
+```
+
+### Prompt 3 — Posisi dan Finder
+
+```
+Implementasikan PRD bagian 8: kalibrasi arah, kalibrasi panjang langkah (simpan di shared_preferences), dead reckoning, map matching, set posisi dengan ketuk titik. Buat layar Finder: panah beranimasi halus ke titik belok berikutnya, jarak sisa, warna hijau dan HapticFeedback saat arah pas, instruksi tiba kiri/kanan, tombol Sudah sampai. Tambahkan tombol simulasi langkah di mode debug. Unit test untuk update posisi, sudut panah, dan sisi kiri/kanan.
+```
+
+### Prompt 4 — Deteksi lantai
+
+```
+Implementasikan deteksi lantai barometer persis seperti PRD bagian 8 (low-pass, ambang 0.65 hPa selama 3 detik, geser acuan 0.90). Integrasikan dengan rute lintas lantai lewat lift atau tangga, tambah tombol koreksi lantai manual. Unit test dengan data tekanan buatan, termasuk nilai lantai 8 (dp -0.45) yang tidak boleh memicu pindah lantai.
+```
+
+### Prompt 5 — Scan papan
+
+```
+Layar Scan: camera + google_mlkit_text_recognition pada foto yang diambil. Cocokkan regex 70[1-5] atau 90[24] dan kata TOILET (TOILET dipetakan ke lantai aktif). Tampilkan konfirmasi sebelum mengubah posisi dan tekanan acuan. Dari layar Finder, HP ditegakkan (accelerometer, dengan histeresis dan jeda 1 detik) membuka Scan; didatarkan kembali ke Finder. Sediakan tombol manual juga.
+```
+
+### Prompt 6 — Asisten chat Gemini
+
+```
+Buat asisten chat sesuai PRD bagian 10 memakai paket http ke https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent dengan header x-goog-api-key. Key dibaca dari --dart-define-from-file=env.json; masukkan env.json ke .gitignore. Nama model dijadikan konstanta.
+Simpan dan kirim balik content dari model utuh, termasuk thoughtSignature. Setiap functionResponse harus punya id dan name yang sama dengan functionCall. Batasi 5 putaran tool, timeout 20 detik, tampilkan error dengan jelas, fallback pencarian kata kunci saat offline. Fungsi dieksekusi oleh kode lokal; jarak selalu dari A*. start_navigation menampilkan kartu Mulai rute yang membuka Finder.
+```
+
+### Prompt 7 — Poles dan rilis
+
+```
+Rapikan UI (tema iOS Glassmorphism pill-shaped, mode gelap dan terang sesuai HP), onboarding singkat berisi kalibrasi, layar tetap menyala saat navigasi, tangani izin ditolak dan sensor tidak ada. Jalankan flutter test lalu buat APK release dengan --dart-define-from-file=env.json. Jangan tambah fitur baru.
+```
