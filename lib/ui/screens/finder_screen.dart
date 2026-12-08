@@ -12,6 +12,7 @@ import '../../positioning/positioning_math.dart';
 import '../../positioning/positioning_providers.dart';
 import '../../positioning/positioning_state.dart';
 import '../../routing/routing_providers.dart';
+import '../../scan/scan_providers.dart';
 import '../../sensors/models/sensor_readings.dart';
 import '../../sensors/sensor_providers.dart';
 import '../navigation/app_shell.dart';
@@ -92,6 +93,12 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
             hasDestination: destId != null,
             onOpenMap: () =>
                 ref.read(selectedTabProvider.notifier).select(AppTab.map),
+            onOpenScan: () {
+              ref
+                  .read(scanLaunchSourceProvider.notifier)
+                  .setSource(ScanLaunchSource.finderManual);
+              ref.read(selectedTabProvider.notifier).select(AppTab.scan);
+            },
           );
         }
 
@@ -162,29 +169,62 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
                       .applyManualFloorChange(floor),
                 ),
                 const SizedBox(height: 14),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: accentColor,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                  onPressed: () {
-                    ref.read(routeSelectionProvider.notifier).clear();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Navigasi ke ${guidance.destination.name ?? guidance.destination.id} selesai.',
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        onPressed: () {
+                          ref
+                              .read(scanLaunchSourceProvider.notifier)
+                              .setSource(ScanLaunchSource.finderManual);
+                          ref
+                              .read(selectedTabProvider.notifier)
+                              .select(AppTab.scan);
+                        },
+                        icon: const Icon(Icons.document_scanner_rounded),
+                        label: const Text(
+                          'Buka Scan',
+                          style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
-                    );
-                  },
-                  icon: const Icon(Icons.check_circle_rounded),
-                  label: const Text(
-                    'Sudah sampai',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                  ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: accentColor,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        onPressed: () {
+                          ref.read(routeSelectionProvider.notifier).clear();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Navigasi ke ${guidance.destination.name ?? guidance.destination.id} selesai.',
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.check_circle_rounded),
+                        label: const Text(
+                          'Sudah sampai',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 if (kDebugMode) ...[
                   const SizedBox(height: 14),
@@ -210,11 +250,13 @@ class _FinderEmptyState extends StatelessWidget {
     required this.hasPosition,
     required this.hasDestination,
     required this.onOpenMap,
+    required this.onOpenScan,
   });
 
   final bool hasPosition;
   final bool hasDestination;
   final VoidCallback onOpenMap;
+  final VoidCallback onOpenScan;
 
   @override
   Widget build(BuildContext context) {
@@ -271,10 +313,22 @@ class _FinderEmptyState extends StatelessWidget {
                       ),
                 ),
                 const SizedBox(height: 18),
-                FilledButton.icon(
-                  onPressed: onOpenMap,
-                  icon: const Icon(Icons.map_rounded),
-                  label: Text(buttonLabel),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: onOpenMap,
+                      icon: const Icon(Icons.map_rounded),
+                      label: Text(buttonLabel),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: onOpenScan,
+                      icon: const Icon(Icons.document_scanner_rounded),
+                      label: const Text('Buka Scan'),
+                    ),
+                  ],
                 ),
               ],
             ),

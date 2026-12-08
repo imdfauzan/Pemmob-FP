@@ -6,6 +6,7 @@ import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/building_providers.dart';
 import '../../positioning/positioning_providers.dart';
+import '../../scan/scan_providers.dart';
 import '../../sensors/sensor_providers.dart';
 import '../screens/assistant_screen.dart';
 import '../screens/debug_screen.dart';
@@ -77,6 +78,8 @@ class _AppShellState extends ConsumerState<AppShell>
     ref.watch(buildingDataProvider);
     // Feed shared sensor streams into positioning only when Finder/Debug is active & resumed.
     ref.watch(positioningSensorBridgeProvider);
+    // Watch accelerometer posture switching between Finder and Finder-opened Scan.
+    ref.watch(orientationNavigationBridgeProvider);
 
     return Scaffold(
       extendBody: true,
@@ -108,8 +111,14 @@ class _AppShellState extends ConsumerState<AppShell>
                   child: _PillNavItem(
                     tab: tab,
                     selected: tab == selectedTab,
-                    onTap: () =>
-                        ref.read(selectedTabProvider.notifier).select(tab),
+                    onTap: () {
+                      if (tab == AppTab.scan) {
+                        ref
+                            .read(scanLaunchSourceProvider.notifier)
+                            .setSource(ScanLaunchSource.manualTab);
+                      }
+                      ref.read(selectedTabProvider.notifier).select(tab);
+                    },
                   ),
                 ),
             ],

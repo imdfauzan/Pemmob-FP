@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:navbuilding/core/permissions/permission_service.dart';
 import 'package:navbuilding/main.dart';
+import 'package:navbuilding/scan/scan_providers.dart';
+import 'package:navbuilding/scan/scan_service.dart';
 import 'package:navbuilding/sensors/models/sensor_readings.dart';
 import 'package:navbuilding/sensors/sensor_platform_client.dart';
 import 'package:navbuilding/sensors/sensor_providers.dart';
@@ -66,6 +68,38 @@ class _FakeSensorClient extends SensorPlatformClient {
   Stream<MagneticFieldReading> magneticFieldStream() => const Stream.empty();
 }
 
+class _FakeCameraSession implements ScanCameraSession {
+  @override
+  Widget buildPreview() => const ColoredBox(color: Colors.black);
+
+  @override
+  Future<String> capturePhotoPath() async => '/tmp/fake.jpg';
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _FakeOcrRecognizer implements OcrTextRecognizer {
+  @override
+  Future<String> recognizeTextFromFile(String filePath) async => '';
+
+  @override
+  Future<void> close() async {}
+}
+
+class _FakeScanAdapter extends ScanHardwareAdapter {
+  const _FakeScanAdapter();
+
+  @override
+  Future<ScanCameraSession> openBackCamera() async => _FakeCameraSession();
+
+  @override
+  OcrTextRecognizer createRecognizer() => _FakeOcrRecognizer();
+
+  @override
+  Future<void> deleteTempFile(String path) async {}
+}
+
 void main() {
   testWidgets('Navigates across 5 screens and loads building & permissions', (
     WidgetTester tester,
@@ -78,6 +112,7 @@ void main() {
           ),
           sensorClientProvider.overrideWithValue(const _FakeSensorClient()),
           mapTileProviderProvider.overrideWithValue(FakeTileProvider()),
+          scanHardwareAdapterProvider.overrideWithValue(const _FakeScanAdapter()),
         ],
         child: const NavBuildingApp(),
       ),
@@ -137,10 +172,7 @@ void main() {
 
     await tester.tap(find.text('Scan'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('Layar Scan papan ruangan (OCR) — belum diisi.'),
-      findsOneWidget,
-    );
+    expect(find.text('Ambil Foto'), findsOneWidget);
 
     await tester.tap(find.text('Asisten'));
     await tester.pumpAndSettle();
