@@ -11,10 +11,10 @@ void main() {
 
     expect(data.version, 1);
     expect(data.building.name, 'Tower 2 ITS');
-    expect(data.building.origin.lat, -7.285);
-    expect(data.building.origin.lon, 112.795278);
-    expect(data.building.axis.xBearingDeg, 90);
-    expect(data.building.axis.yBearingDeg, 0);
+    expect(data.building.origin.lat, closeTo(-7.2852404, 1e-7));
+    expect(data.building.origin.lon, closeTo(112.7951178, 1e-7));
+    expect(data.building.axis.xBearingDeg, closeTo(91.35, 1e-6));
+    expect(data.building.axis.yBearingDeg, closeTo(1.35, 1e-6));
     expect(data.building.corridor.xMin, 0.0);
     expect(data.building.corridor.xMax, 49.6);
     expect(data.building.corridor.yMin, -2.8);

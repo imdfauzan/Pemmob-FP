@@ -3,13 +3,13 @@
  "building": {
   "name": "Tower 2 ITS",
   "origin": {
-   "lat": -7.285,
-   "lon": 112.795278,
-   "note": "X=0,Y=0 depan Tangga 2"
+   "lat": -7.2852404,
+   "lon": 112.7951178,
+   "note": "X=0,Y=0 depan Tangga 2 (diselaraskan ke OSM way/1392707940)"
   },
   "axis": {
-   "x_bearing_deg": 90,
-   "y_bearing_deg": 0
+   "x_bearing_deg": 91.35,
+   "y_bearing_deg": 1.35
   },
   "corridor": {
    "x_min": 0.0,

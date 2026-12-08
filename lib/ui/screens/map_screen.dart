@@ -177,7 +177,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                     if (showUserMarker)
                       _buildUserPositionMarker(
                         position: userPosition,
-                        headingDeg: positioning.headingDeg,
+                        mapBearingDeg: converter.localHeadingToMapBearingDeg(
+                          positioning.headingDeg,
+                        ),
                         point: converter.toLatLng(
                           userPosition.x,
                           userPosition.y,
@@ -320,7 +322,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
   Marker _buildUserPositionMarker({
     required UserPosition position,
-    required double headingDeg,
+    required double mapBearingDeg,
     required LatLng point,
   }) {
     return Marker(
@@ -343,7 +345,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
               ),
             ),
             Transform.rotate(
-              angle: headingDeg * math.pi / 180.0,
+              angle: mapBearingDeg * math.pi / 180.0,
               child: const Icon(
                 Icons.navigation_rounded,
                 size: 20,
@@ -450,9 +452,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       width: 112,
       height: 56,
       alignment: isNorthSide
-          ? Alignment.bottomCenter
+          ? Alignment.topCenter
           : isSouthSide
-              ? Alignment.topCenter
+              ? Alignment.bottomCenter
               : Alignment.center,
       child: GestureDetector(
         onTap: () => _showNodeActionSheet(context, node, corridor),
