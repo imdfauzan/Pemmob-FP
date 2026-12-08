@@ -280,6 +280,7 @@ class AssistantChatNotifier extends Notifier<AssistantChatState> {
       router: router,
       getCurrentPosition: () => ref.read(positioningProvider).position,
       onStopNavigation: stopActiveNavigation,
+      userInput: text,
     );
     final client = ref.read(geminiRestClientProvider);
 
@@ -409,8 +410,9 @@ class AssistantChatNotifier extends Notifier<AssistantChatState> {
     );
   }
 
-  /// Activates a [RouteProposal] by recalculating from the latest actual position
-  /// and switching to Finder. Returns `false` if position is still unset.
+  /// Activates a [RouteProposal] in live navigation mode from the latest actual
+  /// position (never snapping originId to a discrete corridor node) and switches
+  /// to Finder. Returns `false` if position is still unset.
   bool activateRouteProposal(RouteProposal proposal) {
     final building = ref.read(buildingDataProvider).asData?.value;
     final router = ref.read(aStarRouterProvider);
@@ -420,25 +422,15 @@ class AssistantChatNotifier extends Notifier<AssistantChatState> {
     final dest = building.nodeById(proposal.placeId);
     if (dest == null) return false;
 
-    // Always set destination so once user anchors on Map/Scan, route is ready.
-    ref.read(routeSelectionProvider.notifier).setDestination(dest.id);
+    // Always set live navigation destination + connector constraint so once the
+    // user anchors on Map/Scan, the route starts directly from actual position.
+    ref.read(routeSelectionProvider.notifier).startLiveNavigation(
+          destinationId: dest.id,
+          requiredTransitionKind: proposal.requiredTransitionKind,
+        );
 
     if (pos == null) {
       return false;
-    }
-
-    // Recompute fresh guidance from latest actual position and open Finder.
-    final guidance = computeFinderGuidance(
-      building: building,
-      router: router,
-      position: pos,
-      headingDeg: ref.read(positioningProvider).headingDeg,
-      destination: dest,
-    );
-    if (guidance != null && guidance.route.nodes.isNotEmpty) {
-      ref
-          .read(routeSelectionProvider.notifier)
-          .setOrigin(guidance.route.origin.id);
     }
 
     ref.read(selectedFloorProvider.notifier).selectFloor(pos.floor);

@@ -416,12 +416,14 @@ class _DestinationHeaderPill extends StatelessWidget {
                     color: Colors.orange.shade800,
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    'Arah belum dikalibrasi • Ketuk untuk kalibrasi di Debug',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: Colors.orange.shade900,
-                          fontWeight: FontWeight.w700,
-                        ),
+                  Flexible(
+                    child: Text(
+                      'Arah belum dikalibrasi • Ketuk untuk kalibrasi di Debug',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Colors.orange.shade900,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
                   ),
                 ],
               ),
@@ -553,8 +555,9 @@ class _DistanceAndInstructionCard extends StatelessWidget {
       subtitle = _turnInstruction(guidance.arrowAngleDeg);
     } else {
       headline = _turnInstruction(guidance.arrowAngleDeg);
-      subtitle =
-          'Titik berikutnya: ${guidance.nextWaypoint.name ?? guidance.nextWaypoint.id}';
+      final wpLabel = guidance.nextWaypoint.name ??
+          'Koridor Lt. ${guidance.nextWaypoint.floor}';
+      subtitle = 'Titik berikutnya: $wpLabel';
     }
 
     return GlassPill(

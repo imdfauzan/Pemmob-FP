@@ -21,6 +21,7 @@ class RouteProposal {
     this.viaConnectorName,
     this.originFloor,
     this.requiresPosition = false,
+    this.requiredTransitionKind,
   });
 
   final String placeId;
@@ -30,6 +31,7 @@ class RouteProposal {
   final String? viaConnectorName;
   final int? originFloor;
   final bool requiresPosition;
+  final EdgeKind? requiredTransitionKind;
 }
 
 /// A single chat bubble displayed in the Assistant conversation list.

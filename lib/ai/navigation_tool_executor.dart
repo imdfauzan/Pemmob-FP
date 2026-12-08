@@ -18,6 +18,17 @@ class ToolExecutionOutcome {
   final bool stoppedNavigation;
 }
 
+/// Structured cross-floor travel intent parsed from user text or tool args.
+class FloorTransferIntent {
+  const FloorTransferIntent({
+    required this.targetFloor,
+    this.viaConnector,
+  });
+
+  final int targetFloor;
+  final EdgeKind? viaConnector;
+}
+
 /// Executes the 5 PRD Section 10 navigation functions strictly against local
 /// [BuildingData], [AStarRouter], and actual [UserPosition].
 class NavigationToolExecutor {
@@ -26,12 +37,58 @@ class NavigationToolExecutor {
     required this.router,
     required this.getCurrentPosition,
     required this.onStopNavigation,
+    this.userInput,
   });
 
   final BuildingData building;
   final AStarRouter router;
   final UserPosition? Function() getCurrentPosition;
   final void Function() onStopNavigation;
+
+  /// Optional latest user text, used as a structural safeguard so cross-floor
+  /// lift/stairs requests cannot accidentally terminate on the origin floor.
+  final String? userInput;
+
+  static final RegExp _floor7Regex = RegExp(r'\b(lt\.?\s*7|lantai\s*7)\b');
+  static final RegExp _floor9Regex = RegExp(r'\b(lt\.?\s*9|lantai\s*9)\b');
+  static final RegExp _viaLiftRegex = RegExp(
+    r'\b(lewat|pakai|pake|naik|turun|via|dengan|menggunakan)\s+(lift|elevator)\b',
+  );
+  static final RegExp _viaStairsRegex = RegExp(
+    r'\b(lewat|pakai|pake|naik|turun|via|dengan|menggunakan)\s+tangga(\s+darurat)?\b',
+  );
+
+  /// Extracts an explicit vertical connector preference (`lift` or `stairs`)
+  /// from Indonesian user text, if present.
+  static EdgeKind? parseConnectorPreference(String text) {
+    final lower = text.trim().toLowerCase();
+    if (_viaLiftRegex.hasMatch(lower)) return EdgeKind.lift;
+    if (_viaStairsRegex.hasMatch(lower)) return EdgeKind.stairs;
+    if (lower.contains('lift') || lower.contains('elevator')) {
+      return EdgeKind.lift;
+    }
+    if (lower.contains('tangga')) {
+      return EdgeKind.stairs;
+    }
+    return null;
+  }
+
+  /// Extracts a requested floor (7 or 9) and optional connector preference
+  /// (`lift` or `stairs`) from user text, e.g. "ingin ke lantai 9 lewat lift".
+  static FloorTransferIntent? parseFloorTransferIntent(String text) {
+    final lower = text.trim().toLowerCase();
+    int? targetFloor;
+    if (_floor9Regex.hasMatch(lower) && !_floor7Regex.hasMatch(lower)) {
+      targetFloor = 9;
+    } else if (_floor7Regex.hasMatch(lower) && !_floor9Regex.hasMatch(lower)) {
+      targetFloor = 7;
+    }
+    if (targetFloor == null) return null;
+    return FloorTransferIntent(
+      targetFloor: targetFloor,
+      viaConnector: parseConnectorPreference(lower),
+    );
+  }
 
   static const Set<String> supportedTypes = {
     'class',
@@ -92,17 +149,27 @@ class NavigationToolExecutor {
         {
           'name': 'start_navigation',
           'description':
-              'Menyiapkan rute navigasi ke place_id tertentu dari building.json dan menampilkan kartu Mulai rute.',
+              'Menyiapkan rute navigasi ke place_id tertentu atau ke target_floor lintas lantai (mis. "ke lantai 9 lewat lift") dan menampilkan kartu Mulai rute.',
           'parameters': {
             'type': 'OBJECT',
             'properties': {
               'place_id': {
                 'type': 'STRING',
                 'description':
-                    'ID node tujuan yang valid dari building.json (mis. L9_904, L7_WC).',
+                    'ID node tujuan yang valid dari building.json (mis. L9_904, L7_WC). Opsional jika target_floor diisi.',
+              },
+              'target_floor': {
+                'type': 'INTEGER',
+                'description':
+                    'Nomor lantai tujuan (7 atau 9) untuk perjalanan pindah lantai tanpa ruangan spesifik (mis. "ke lantai 9 lewat lift").',
+              },
+              'via_connector': {
+                'type': 'STRING',
+                'description':
+                    'Jenis konektor vertikal yang diminta pengguna: lift atau stairs.',
+                'enum': ['lift', 'stairs'],
               },
             },
-            'required': ['place_id'],
           },
         },
         {
@@ -329,11 +396,78 @@ class NavigationToolExecutor {
 
   ToolExecutionOutcome _startNavigation(Map<String, dynamic> args) {
     final rawPlaceId = args['place_id'];
-    if (rawPlaceId is! String || rawPlaceId.trim().isEmpty) {
+    final hasPlaceId = rawPlaceId is String && rawPlaceId.trim().isNotEmpty;
+
+    int? argTargetFloor;
+    if (args.containsKey('target_floor') && args['target_floor'] != null) {
+      final rawFloor = args['target_floor'];
+      if (rawFloor is! num || rawFloor != rawFloor.roundToDouble()) {
+        return const ToolExecutionOutcome(
+          response: {
+            'ok': false,
+            'error':
+                'Argumen "target_floor" harus berupa angka lantai bulat (7 atau 9).',
+          },
+        );
+      }
+      argTargetFloor = rawFloor.toInt();
+      if (!building.floors.contains(argTargetFloor)) {
+        return ToolExecutionOutcome(
+          response: {
+            'ok': false,
+            'error':
+                'Lantai $argTargetFloor tidak tersedia. Lantai yang didukung: ${building.floors.join(", ")}.',
+          },
+        );
+      }
+    }
+
+    EdgeKind? requiredTransitionKind;
+    if (args.containsKey('via_connector') && args['via_connector'] != null) {
+      final rawVia = args['via_connector'];
+      if (rawVia is! String) {
+        return const ToolExecutionOutcome(
+          response: {
+            'ok': false,
+            'error': 'Argumen "via_connector" harus berupa "lift" atau "stairs".',
+          },
+        );
+      }
+      requiredTransitionKind = switch (rawVia.trim().toLowerCase()) {
+        'lift' || 'elevator' => EdgeKind.lift,
+        'stairs' || 'tangga' => EdgeKind.stairs,
+        _ => null,
+      };
+      if (requiredTransitionKind == null) {
+        return const ToolExecutionOutcome(
+          response: {
+            'ok': false,
+            'error': 'Argumen "via_connector" harus berupa "lift" atau "stairs".',
+          },
+        );
+      }
+    }
+
+    final parsedFromInput =
+        userInput != null ? parseFloorTransferIntent(userInput!) : null;
+    final connectorFromInput =
+        userInput != null ? parseConnectorPreference(userInput!) : null;
+    // Preserve explicit connector preference from user input if tool omitted it.
+    requiredTransitionKind ??= connectorFromInput;
+
+    // Pure floor-transfer navigation ("ke lantai 9 lewat lift").
+    if (!hasPlaceId) {
+      if (argTargetFloor != null) {
+        return _startFloorTransferNavigation(
+          targetFloor: argTargetFloor,
+          requiredTransitionKind: requiredTransitionKind,
+        );
+      }
       return const ToolExecutionOutcome(
         response: {
           'ok': false,
-          'error': 'Argumen "place_id" wajib diisi dengan ID tempat yang valid.',
+          'error':
+              'Argumen "place_id" atau "target_floor" wajib diisi dengan tujuan yang valid.',
         },
       );
     }
@@ -350,12 +484,33 @@ class NavigationToolExecutor {
     }
 
     final pos = getCurrentPosition();
+
+    // Structural safeguard: if the model passed a lift/stairs connector on the
+    // origin floor while the user or tool requested a different target floor
+    // (e.g. "ke lantai 9 lewat lift" -> model called L7_LIFT1), promote it to
+    // the proper cross-floor connector on the requested target floor.
+    final explicitTargetFloor = argTargetFloor ?? parsedFromInput?.targetFloor;
+    final isOriginFloorConnector =
+        (target.type == NodeType.lift || target.type == NodeType.stairs) &&
+        explicitTargetFloor != null &&
+        target.floor != explicitTargetFloor;
+    if (isOriginFloorConnector) {
+      final kind =
+          requiredTransitionKind ??
+          (target.type == NodeType.lift ? EdgeKind.lift : EdgeKind.stairs);
+      return _startFloorTransferNavigation(
+        targetFloor: explicitTargetFloor,
+        requiredTransitionKind: kind,
+      );
+    }
+
     if (pos == null) {
       final proposal = RouteProposal(
         placeId: target.id,
         placeName: target.name ?? target.id,
         destinationFloor: target.floor,
         requiresPosition: true,
+        requiredTransitionKind: requiredTransitionKind,
       );
       return ToolExecutionOutcome(
         routeProposal: proposal,
@@ -377,6 +532,7 @@ class NavigationToolExecutor {
       position: pos,
       headingDeg: 90.0,
       destination: target,
+      requiredTransitionKind: requiredTransitionKind,
     );
     if (guidance == null) {
       return const ToolExecutionOutcome(
@@ -400,6 +556,7 @@ class NavigationToolExecutor {
       viaConnectorName: via,
       originFloor: pos.floor,
       requiresPosition: false,
+      requiredTransitionKind: requiredTransitionKind,
     );
 
     return ToolExecutionOutcome(
@@ -413,6 +570,114 @@ class NavigationToolExecutor {
         'has_position': true,
         'walking_distance_m': walkDist,
         'via': ?via,
+      },
+    );
+  }
+
+  ToolExecutionOutcome _startFloorTransferNavigation({
+    required int targetFloor,
+    EdgeKind? requiredTransitionKind,
+  }) {
+    final pos = getCurrentPosition();
+    final targetNodeType = requiredTransitionKind == EdgeKind.stairs
+        ? NodeType.stairs
+        : NodeType.lift;
+
+    if (pos == null) {
+      final fallbackTarget = building.destinationNodes().firstWhere(
+        (n) => n.floor == targetFloor && n.type == targetNodeType,
+        orElse: () => building.destinationNodes().firstWhere(
+          (n) =>
+              n.floor == targetFloor &&
+              (n.type == NodeType.lift || n.type == NodeType.stairs),
+        ),
+      );
+      final proposal = RouteProposal(
+        placeId: fallbackTarget.id,
+        placeName: fallbackTarget.name ?? fallbackTarget.id,
+        destinationFloor: targetFloor,
+        requiresPosition: true,
+        requiredTransitionKind: requiredTransitionKind,
+      );
+      return ToolExecutionOutcome(
+        routeProposal: proposal,
+        response: {
+          'ok': true,
+          'place_id': fallbackTarget.id,
+          'name': fallbackTarget.name ?? fallbackTarget.id,
+          'floor': targetFloor,
+          'has_position': false,
+          if (requiredTransitionKind != null)
+            'via_connector': requiredTransitionKind.name,
+          'message':
+              'Tujuan ke Lantai $targetFloor siap, tetapi posisi pengguna belum diketahui. Minta pengguna set posisi lewat Peta atau Scan sebelum memulai navigasi.',
+        },
+      );
+    }
+
+    if (pos.floor == targetFloor) {
+      return ToolExecutionOutcome(
+        response: {
+          'ok': true,
+          'already_on_floor': true,
+          'floor': targetFloor,
+          'message': 'Anda sudah berada di Lantai $targetFloor.',
+        },
+      );
+    }
+
+    final route = router.findBestFloorRouteFromPosition(
+      x: pos.x,
+      y: pos.y,
+      floor: pos.floor,
+      targetFloor: targetFloor,
+      requiredTransitionKind: requiredTransitionKind,
+    );
+    if (route == null) {
+      final connectorLabel = switch (requiredTransitionKind) {
+        EdgeKind.lift => 'lift',
+        EdgeKind.stairs => 'tangga',
+        _ => 'konektor lantai',
+      };
+      return ToolExecutionOutcome(
+        response: {
+          'ok': false,
+          'error':
+              'Tidak ditemukan rute ke Lantai $targetFloor lewat $connectorLabel.',
+        },
+      );
+    }
+
+    final target = route.destination;
+    final walkDist = double.parse(route.walkingDistanceM.toStringAsFixed(1));
+    final transition =
+        route.floorTransitions.isNotEmpty ? route.floorTransitions.first : null;
+    final via = transition?.from.name ?? transition?.from.id;
+
+    final proposal = RouteProposal(
+      placeId: target.id,
+      placeName: target.name ?? target.id,
+      destinationFloor: target.floor,
+      walkingDistanceM: walkDist,
+      viaConnectorName: via,
+      originFloor: pos.floor,
+      requiresPosition: false,
+      requiredTransitionKind: requiredTransitionKind,
+    );
+
+    return ToolExecutionOutcome(
+      routeProposal: proposal,
+      response: {
+        'ok': true,
+        'place_id': target.id,
+        'name': target.name ?? target.id,
+        'floor': target.floor,
+        'origin_floor': pos.floor,
+        'has_position': true,
+        'walking_distance_m': walkDist,
+        'via': ?via,
+        if (requiredTransitionKind != null)
+          'via_connector': requiredTransitionKind.name,
       },
     );
   }

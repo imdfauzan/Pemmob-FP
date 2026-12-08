@@ -1,11 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/constants/app_tabs.dart';
 import '../data/building_providers.dart';
 import '../data/models/building_data.dart';
 import '../routing/astar_router.dart';
 import '../routing/route_result.dart';
 import '../routing/routing_providers.dart';
 import '../sensors/sensor_providers.dart';
+import '../ui/navigation/app_shell.dart';
 import 'barometer_floor_detector.dart';
 import 'calibration_storage.dart';
 import 'positioning_math.dart';
@@ -174,7 +176,8 @@ class PositioningNotifier extends Notifier<PositioningState> {
 
     BuildingNode? pairedConnector;
     if (building != null) {
-      final destId = ref.read(routeSelectionProvider).destinationId;
+      final selection = ref.read(routeSelectionProvider);
+      final destId = selection.destinationId;
       RouteStep? activeTransition;
       if (destId != null) {
         final router = buildingOverride != null
@@ -188,6 +191,7 @@ class PositioningNotifier extends Notifier<PositioningState> {
             position: pos,
             headingDeg: state.headingDeg,
             destination: dest,
+            requiredTransitionKind: selection.requiredTransitionKind,
           );
           activeTransition = guidance?.activeTransition;
         }
@@ -197,6 +201,7 @@ class PositioningNotifier extends Notifier<PositioningState> {
         currentPosition: pos,
         targetFloor: targetFloor,
         activeTransition: activeTransition,
+        preferredKind: selection.requiredTransitionKind,
       );
     }
 
@@ -391,10 +396,37 @@ final positioningProvider =
   PositioningNotifier.new,
 );
 
+/// True when live navigation from actual user position is active.
+final isLiveNavigationActiveProvider = Provider<bool>((ref) {
+  final selection = ref.watch(routeSelectionProvider);
+  final hasPosition = ref.watch(
+    positioningProvider.select((s) => s.position != null),
+  );
+  return hasPosition &&
+      selection.destinationId != null &&
+      (selection.isLiveNavigation || selection.originId == null);
+});
+
+/// True when positioning sensors should run: Finder, Debug, or Map during
+/// active live navigation — always gated on foreground app resume.
+final positioningSensorsNeededProvider = Provider<bool>((ref) {
+  final isResumed = ref.watch(isAppResumedProvider);
+  if (!isResumed) return false;
+
+  final tab = ref.watch(selectedTabProvider);
+  if (tab == AppTab.debug || tab == AppTab.finder) {
+    return true;
+  }
+  if (tab == AppTab.map) {
+    return ref.watch(isLiveNavigationActiveProvider);
+  }
+  return false;
+});
+
 /// Keeps positioning fed by the shared sensor stream providers while active,
 /// ensuring zero duplicate hardware listeners and zero double step counting.
 final positioningSensorBridgeProvider = Provider.autoDispose<void>((ref) {
-  final active = ref.watch(positioningSensorsActiveProvider);
+  final active = ref.watch(positioningSensorsNeededProvider);
   final notifier = ref.read(positioningProvider.notifier);
 
   void pauseBarometerSafely() {
@@ -516,7 +548,22 @@ final finderGuidanceProvider = Provider<FinderGuidance?>((ref) {
     position: pos,
     headingDeg: positioning.headingDeg,
     destination: destination,
+    requiredTransitionKind: selection.requiredTransitionKind,
   );
+});
+
+/// Unified route displayed on [MapScreen]:
+/// - During live navigation (or when destination is set with a known user position
+///   and no manual origin override), uses the exact [FinderGuidance.route] computed
+///   from actual [UserPosition] so Map and Finder share identical geometry & distance.
+/// - During manual route preview (both manual origin and destination chosen),
+///   uses [manualPreviewRouteProvider] without altering the user's blue marker.
+final activeRouteProvider = Provider<RouteResult?>((ref) {
+  final isLive = ref.watch(isLiveNavigationActiveProvider);
+  if (isLive) {
+    return ref.watch(finderGuidanceProvider)?.route;
+  }
+  return ref.watch(manualPreviewRouteProvider);
 });
 
 /// Pure function computing [FinderGuidance] for a given position, heading, and destination.
@@ -526,12 +573,15 @@ FinderGuidance? computeFinderGuidance({
   required UserPosition position,
   required double headingDeg,
   required BuildingNode destination,
+  EdgeKind? requiredTransitionKind,
 }) {
-  // Anchor route search to the nearest corridor node on the user's current floor.
-  final nearestNode = _findNearestCorridorNode(building, position);
-  if (nearestNode == null) return null;
-
-  final route = router.findRoute(nearestNode.id, destination.id);
+  final route = router.findRouteFromPosition(
+    x: position.x,
+    y: position.y,
+    floor: position.floor,
+    destinationId: destination.id,
+    requiredTransitionKind: requiredTransitionKind,
+  );
   if (route == null) return null;
 
   final currentFloorSegments = route.floorSegments(position.floor);
@@ -542,7 +592,8 @@ FinderGuidance? computeFinderGuidance({
       PositioningMath.mergeCollinearWaypoints(currentSegment);
 
   // Pick the first waypoint beyond the 1.5 m reach radius, also skipping any
-  // leading waypoint that is already behind the user along the next segment.
+  // leading waypoint (including the virtual start node) that is at or behind
+  // the user along the next segment.
   var targetIndex = 0;
   while (targetIndex < mergedWaypoints.length - 1) {
     final wp = mergedWaypoints[targetIndex];
@@ -562,28 +613,10 @@ FinderGuidance? computeFinderGuidance({
   }
   final nextWaypoint = mergedWaypoints[targetIndex];
 
-  // Remaining walk distance = distance from live pos to nextWaypoint +
-  // remaining walk along mergedWaypoints on current floor +
-  // walk steps on subsequent floors (never including lift/stairs weights!).
-  var remainingCurrentFloorWalk = PositioningMath.distance2D(
-    position.x,
-    position.y,
-    nextWaypoint.x,
-    nextWaypoint.y,
-  );
-  for (var i = targetIndex; i < mergedWaypoints.length - 1; i++) {
-    final a = mergedWaypoints[i];
-    final b = mergedWaypoints[i + 1];
-    remainingCurrentFloorWalk += PositioningMath.distance2D(a.x, a.y, b.x, b.y);
-  }
-
-  var otherFloorsWalk = 0.0;
-  for (final step in route.steps) {
-    if (step.kind == EdgeKind.walk && step.from.floor != position.floor) {
-      otherFloorsWalk += step.walkDistanceM;
-    }
-  }
-  final totalRemainingWalk = remainingCurrentFloorWalk + otherFloorsWalk;
+  // Remaining walking distance comes directly from the virtual-start A* route
+  // (already excludes lift/stairs transition weights), guaranteeing Map, Finder,
+  // and navigation cards always report the exact same distance.
+  final totalRemainingWalk = route.walkingDistanceM;
 
   final sameFloor = position.floor == destination.floor;
   final remainingCorridorDist = sameFloor
@@ -658,12 +691,14 @@ FinderGuidance? computeFinderGuidance({
 
 /// Finds the matching lift or stairs connector node on [targetFloor] from
 /// `building.json` graph edges. Uses [activeTransition] first when available,
-/// otherwise selects the vertical connector closest to [currentPosition].
+/// otherwise selects the vertical connector closest to [currentPosition]
+/// (respecting [preferredKind] when provided).
 BuildingNode? findConnectorOnTargetFloor({
   required BuildingData building,
   required UserPosition currentPosition,
   required int targetFloor,
   RouteStep? activeTransition,
+  EdgeKind? preferredKind,
 }) {
   if (activeTransition != null &&
       activeTransition.from.floor == currentPosition.floor &&
@@ -675,6 +710,9 @@ BuildingNode? findConnectorOnTargetFloor({
   var bestDist = double.infinity;
   for (final edge in building.edges) {
     if (edge.kind != EdgeKind.lift && edge.kind != EdgeKind.stairs) {
+      continue;
+    }
+    if (preferredKind != null && edge.kind != preferredKind) {
       continue;
     }
     final from = building.nodeById(edge.from);
@@ -704,39 +742,4 @@ BuildingNode? findConnectorOnTargetFloor({
     }
   }
   return bestTarget;
-}
-
-BuildingNode? _findNearestCorridorNode(
-  BuildingData building,
-  UserPosition position,
-) {
-  final floorNodes = building.nodesOnFloor(position.floor);
-  if (floorNodes.isEmpty) return null;
-
-  final corridorNodes = floorNodes
-      .where((n) => n.type == NodeType.corridor || n.type == NodeType.stairs)
-      .toList(growable: false);
-  final candidates = corridorNodes.isNotEmpty ? corridorNodes : floorNodes;
-
-  var best = candidates.first;
-  var bestDist = PositioningMath.distance2D(
-    position.x,
-    position.y,
-    best.x,
-    best.y,
-  );
-  for (var i = 1; i < candidates.length; i++) {
-    final node = candidates[i];
-    final d = PositioningMath.distance2D(
-      position.x,
-      position.y,
-      node.x,
-      node.y,
-    );
-    if (d < bestDist) {
-      bestDist = d;
-      best = node;
-    }
-  }
-  return best;
 }

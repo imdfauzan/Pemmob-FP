@@ -50,6 +50,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     final buildingAsync = ref.watch(buildingDataProvider);
     final selectedFloor = ref.watch(selectedFloorProvider);
     final selection = ref.watch(routeSelectionProvider);
+    final isLiveRoute = ref.watch(isLiveNavigationActiveProvider);
     final activeRoute = ref.watch(activeRouteProvider);
     final positioning = ref.watch(positioningProvider);
     final customTileProvider = ref.watch(mapTileProviderProvider);
@@ -171,7 +172,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                         node: node,
                         corridor: data.building.corridor,
                         point: converter.nodeToLatLng(node),
-                        isOrigin: node.id == selection.originId,
+                        isOrigin: !isLiveRoute &&
+                            !selection.isLiveNavigation &&
+                            node.id == selection.originId,
                         isDestination: node.id == selection.destinationId,
                       ),
                     if (showUserMarker)
@@ -216,12 +219,41 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                       origin: originNode,
                       destination: destNode,
                       activeRoute: activeRoute,
+                      isLiveRoute: isLiveRoute,
+                      isLiveNavigationMode: selection.isLiveNavigation,
+                      userPosition: userPosition,
                       selectedFloor: selectedFloor,
                       onPickOrigin: () => _openNodePicker(
                         context: context,
                         title: 'Pilih Titik Asal',
                         nodes: data.destinationNodes(),
-                        selectedId: selection.originId,
+                        selectedId:
+                            (isLiveRoute || selection.isLiveNavigation)
+                                ? null
+                                : selection.originId,
+                        includeCurrentPositionOption: true,
+                        userPosition: userPosition,
+                        isCurrentPositionSelected:
+                            isLiveRoute || selection.isLiveNavigation,
+                        onSelectCurrentPosition: () {
+                          if (userPosition == null) {
+                            setState(() => _isSettingPosition = true);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Posisi belum diketahui. Ketuk titik di peta untuk set posisi.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          ref
+                              .read(routeSelectionProvider.notifier)
+                              .useCurrentPositionAsOrigin();
+                          ref
+                              .read(selectedFloorProvider.notifier)
+                              .selectFloor(userPosition.floor);
+                        },
                         onSelected: (node) {
                           ref
                               .read(routeSelectionProvider.notifier)
@@ -249,9 +281,31 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                       onSwitchFloor: (floor) => ref
                           .read(selectedFloorProvider.notifier)
                           .selectFloor(floor),
-                      onOpenFinder: () => ref
-                          .read(selectedTabProvider.notifier)
-                          .select(AppTab.finder),
+                      onOpenFinder: () {
+                        final destId = selection.destinationId;
+                        if (userPosition == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Posisi belum diketahui. Set posisi dulu lewat Peta atau Scan.',
+                              ),
+                            ),
+                          );
+                          return;
+                        }
+                        if (destId != null) {
+                          ref
+                              .read(routeSelectionProvider.notifier)
+                              .startLiveNavigation(
+                                destinationId: destId,
+                                requiredTransitionKind:
+                                    selection.requiredTransitionKind,
+                              );
+                        }
+                        ref
+                            .read(selectedTabProvider.notifier)
+                            .select(AppTab.finder);
+                      },
                     ),
                     if (_isSettingPosition) ...[
                       const SizedBox(height: 8),
@@ -512,9 +566,6 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                             label: node.name ?? node.id,
                           );
                       ref
-                          .read(routeSelectionProvider.notifier)
-                          .setOrigin(node.id);
-                      ref
                           .read(selectedFloorProvider.notifier)
                           .selectFloor(node.floor);
                       Navigator.of(sheetContext).pop();
@@ -567,6 +618,10 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     required List<BuildingNode> nodes,
     required String? selectedId,
     required ValueChanged<BuildingNode> onSelected,
+    bool includeCurrentPositionOption = false,
+    UserPosition? userPosition,
+    bool isCurrentPositionSelected = false,
+    VoidCallback? onSelectCurrentPosition,
   }) async {
     final sorted = [...nodes]
       ..sort((a, b) {
@@ -574,6 +629,9 @@ class _MapScreenState extends ConsumerState<MapScreen> {
         if (floorCmp != 0) return floorCmp;
         return (a.name ?? a.id).compareTo(b.name ?? b.id);
       });
+
+    final totalCount =
+        sorted.length + (includeCurrentPositionOption ? 1 : 0);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -600,9 +658,39 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                 Flexible(
                   child: ListView.builder(
                     shrinkWrap: true,
-                    itemCount: sorted.length,
+                    itemCount: totalCount,
                     itemBuilder: (context, index) {
-                      final node = sorted[index];
+                      if (includeCurrentPositionOption && index == 0) {
+                        return ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor:
+                                AppTheme.seedColor.withValues(alpha: 0.14),
+                            child: const Icon(
+                              Icons.my_location_rounded,
+                              color: AppTheme.seedColor,
+                              size: 20,
+                            ),
+                          ),
+                          title: const Text('Posisi saya'),
+                          subtitle: Text(
+                            userPosition != null
+                                ? 'Lantai ${userPosition.floor} • Navigasi langsung'
+                                : 'Ketuk untuk atur posisi di peta',
+                          ),
+                          trailing: isCurrentPositionSelected
+                              ? const Icon(
+                                  Icons.check_circle,
+                                  color: AppTheme.seedColor,
+                                )
+                              : null,
+                          onTap: () {
+                            Navigator.of(sheetContext).pop();
+                            onSelectCurrentPosition?.call();
+                          },
+                        );
+                      }
+                      final node =
+                          sorted[index - (includeCurrentPositionOption ? 1 : 0)];
                       final isSelected = node.id == selectedId;
                       return ListTile(
                         leading: CircleAvatar(
@@ -789,6 +877,9 @@ class _RoutePickerCard extends StatelessWidget {
     required this.origin,
     required this.destination,
     required this.activeRoute,
+    required this.isLiveRoute,
+    required this.isLiveNavigationMode,
+    required this.userPosition,
     required this.selectedFloor,
     required this.onPickOrigin,
     required this.onPickDestination,
@@ -801,6 +892,9 @@ class _RoutePickerCard extends StatelessWidget {
   final BuildingNode? origin;
   final BuildingNode? destination;
   final RouteResult? activeRoute;
+  final bool isLiveRoute;
+  final bool isLiveNavigationMode;
+  final UserPosition? userPosition;
   final int selectedFloor;
   final VoidCallback onPickOrigin;
   final VoidCallback onPickDestination;
@@ -817,6 +911,27 @@ class _RoutePickerCard extends StatelessWidget {
             .toList(growable: false) ??
         const <int>[];
 
+    final showAsLiveOrigin = isLiveRoute || isLiveNavigationMode;
+    final String originLabel;
+    final bool originPlaceholder;
+    if (showAsLiveOrigin) {
+      originLabel = userPosition != null
+          ? 'Posisi saya (Lt. ${userPosition!.floor})'
+          : 'Posisi saya (belum diatur)';
+      originPlaceholder = false;
+    } else if (origin != null) {
+      originLabel = 'Lt. ${origin!.floor} • ${origin!.name ?? origin!.id}';
+      originPlaceholder = false;
+    } else {
+      originLabel = 'Pilih asal...';
+      originPlaceholder = true;
+    }
+
+    final hasClearable =
+        origin != null || destination != null || isLiveNavigationMode;
+    final canSwap =
+        !showAsLiveOrigin && (origin != null || destination != null);
+
     return GlassPill(
       borderRadius: 24,
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -829,12 +944,14 @@ class _RoutePickerCard extends StatelessWidget {
                 child: Column(
                   children: [
                     _SelectorButton(
-                      icon: Icons.trip_origin,
-                      iconColor: const Color(0xFF16A34A),
-                      label: origin == null
-                          ? 'Pilih asal...'
-                          : 'Lt. ${origin!.floor} • ${origin!.name ?? origin!.id}',
-                      isPlaceholder: origin == null,
+                      icon: showAsLiveOrigin
+                          ? Icons.my_location_rounded
+                          : Icons.trip_origin,
+                      iconColor: showAsLiveOrigin
+                          ? AppTheme.seedColor
+                          : const Color(0xFF16A34A),
+                      label: originLabel,
+                      isPlaceholder: originPlaceholder,
                       onTap: onPickOrigin,
                     ),
                     const SizedBox(height: 6),
@@ -858,11 +975,9 @@ class _RoutePickerCard extends StatelessWidget {
                     tooltip: 'Tukar asal & tujuan',
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.swap_vert_rounded, size: 20),
-                    onPressed: (origin != null || destination != null)
-                        ? onSwap
-                        : null,
+                    onPressed: canSwap ? onSwap : null,
                   ),
-                  if (origin != null || destination != null)
+                  if (hasClearable)
                     IconButton(
                       tooltip: 'Hapus rute',
                       visualDensity: VisualDensity.compact,
@@ -877,10 +992,35 @@ class _RoutePickerCard extends StatelessWidget {
             const Divider(height: 14),
             Row(
               children: [
-                const Icon(
-                  Icons.directions_walk_rounded,
+                Icon(
+                  isLiveRoute
+                      ? Icons.navigation_rounded
+                      : Icons.directions_walk_rounded,
                   size: 18,
                   color: AppTheme.seedColor,
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: (isLiveRoute
+                            ? AppTheme.seedColor
+                            : const Color(0xFF475569))
+                        .withValues(alpha: 0.14),
+                  ),
+                  child: Text(
+                    isLiveRoute ? 'Navigasi' : 'Preview',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: isLiveRoute
+                          ? AppTheme.seedColor
+                          : Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -909,7 +1049,7 @@ class _RoutePickerCard extends StatelessWidget {
                     ),
                   ActionChip(
                     avatar: const Icon(Icons.explore_rounded, size: 16),
-                    label: const Text('Buka Finder'),
+                    label: Text(isLiveRoute ? 'Buka Finder' : 'Mulai Navigasi'),
                     visualDensity: VisualDensity.compact,
                     onPressed: onOpenFinder,
                   ),

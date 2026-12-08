@@ -68,7 +68,28 @@ class OfflineNavigationFallback {
       );
     }
 
-    // 3. Explicit room code with strict digit boundaries (rejects 1701 / 7010).
+    // 3. List places query (checked before floor-transfer so "daftar ruangan lantai 9" lists places).
+    if (normalized.contains('daftar') ||
+        normalized.contains('ruangan apa') ||
+        normalized.contains('tempat apa')) {
+      final floor = _extractFloor(normalized);
+      final outcome = executor.execute(
+        'list_places',
+        {'floor': ?floor},
+      );
+      final places = (outcome.response['places'] as List<dynamic>? ?? const []);
+      final names = places
+          .map((p) => '${(p as Map)['name']} (Lt. ${p['floor']})')
+          .join(', ');
+      return OfflineFallbackResult(
+        text: 'Daftar tempat tersedia: $names.',
+      );
+    }
+
+    final viaConnector =
+        NavigationToolExecutor.parseConnectorPreference(normalized);
+
+    // 4. Explicit room code with strict digit boundaries (rejects 1701 / 7010).
     final codeMatches = _roomCodeRegex
         .allMatches(normalized)
         .map((m) => m.group(1)!)
@@ -79,7 +100,7 @@ class OfflineNavigationFallback {
       final node = building.destinationNodes().firstWhere(
             (n) => n.ocr?.toUpperCase() == code.toUpperCase(),
           );
-      return _buildNavigationReply(node);
+      return _buildNavigationReply(node, viaConnector: viaConnector);
     } else if (codeMatches.length > 1) {
       final nodes = codeMatches
           .map(
@@ -104,20 +125,24 @@ class OfflineNavigationFallback {
       );
     }
 
-    // 4. Toilet intent ("aku kebelet kencing", "toilet terdekat", "wc", etc.).
+    // 5. Toilet intent ("aku kebelet kencing", "toilet terdekat", "wc", etc.).
     if (_isToiletIntent(normalized)) {
       return _handleCategoryIntent(
         normalized: normalized,
         apiType: 'toilet',
         label: 'toilet',
         preferNearest: true,
+        viaConnector: viaConnector,
       );
     }
 
-    // 5. Explicit alias match (specific places like "lift 1", "tangga darurat 2").
+    // 6. Explicit alias match (specific places like "lift 1", "tangga darurat 2").
     final specificMatches = _matchSpecificPlacesByAliases(normalized);
     if (specificMatches.length == 1) {
-      return _buildNavigationReply(specificMatches.single);
+      return _buildNavigationReply(
+        specificMatches.single,
+        viaConnector: viaConnector,
+      );
     }
     if (specificMatches.length > 1) {
       if (normalized.contains('terdekat')) {
@@ -128,6 +153,7 @@ class OfflineNavigationFallback {
             apiType: firstType,
             label: firstType,
             preferNearest: true,
+            viaConnector: viaConnector,
           );
         }
       }
@@ -138,13 +164,26 @@ class OfflineNavigationFallback {
       );
     }
 
-    // 6. Category queries ("lab", "kelas", "lift", "tangga").
+    // 7. Cross-floor transfer intent ("ingin ke lantai 9 lewat lift", "ke lantai 7 lewat tangga", "naik ke lantai 9").
+    final requestedFloor = _extractFloor(normalized);
+    final mentionsRoomCategory = normalized.contains('lab') ||
+        normalized.contains('laboratorium') ||
+        normalized.contains('kelas');
+    if (requestedFloor != null && !mentionsRoomCategory) {
+      return _buildFloorTransferReply(
+        targetFloor: requestedFloor,
+        viaConnector: viaConnector,
+      );
+    }
+
+    // 8. Category queries ("lab", "kelas", "lift", "tangga").
     if (normalized.contains('lab') || normalized.contains('laboratorium')) {
       return _handleCategoryIntent(
         normalized: normalized,
         apiType: 'lab',
         label: 'lab',
         preferNearest: normalized.contains('terdekat'),
+        viaConnector: viaConnector,
       );
     }
     if (normalized.contains('kelas')) {
@@ -153,6 +192,7 @@ class OfflineNavigationFallback {
         apiType: 'class',
         label: 'kelas',
         preferNearest: normalized.contains('terdekat'),
+        viaConnector: viaConnector,
       );
     }
     if (normalized.contains('lift') || normalized.contains('elevator')) {
@@ -172,25 +212,7 @@ class OfflineNavigationFallback {
       );
     }
 
-    // 7. List places query.
-    if (normalized.contains('daftar') ||
-        normalized.contains('ruangan apa') ||
-        normalized.contains('tempat apa')) {
-      final floor = _extractFloor(normalized);
-      final outcome = executor.execute(
-        'list_places',
-        {'floor': ?floor},
-      );
-      final places = (outcome.response['places'] as List<dynamic>? ?? const []);
-      final names = places
-          .map((p) => '${(p as Map)['name']} (Lt. ${p['floor']})')
-          .join(', ');
-      return OfflineFallbackResult(
-        text: 'Daftar tempat tersedia: $names.',
-      );
-    }
-
-    // 8. Polite refusal for out-of-scope questions.
+    // 9. Polite refusal for out-of-scope questions.
     return const OfflineFallbackResult(
       text:
           'Maaf, saya hanya dapat membantu navigasi dalam gedung Tower 2 ITS (lantai 7 dan 9). Coba sebutkan ruangan seperti "antar ke 904" atau "toilet terdekat".',
@@ -202,6 +224,7 @@ class OfflineNavigationFallback {
     required String apiType,
     required String label,
     required bool preferNearest,
+    EdgeKind? viaConnector,
   }) {
     final requestedFloor = _extractFloor(normalized);
     final matchingNodes = building.destinationNodes().where((n) {
@@ -211,7 +234,10 @@ class OfflineNavigationFallback {
     }).toList(growable: false);
 
     if (matchingNodes.length == 1) {
-      return _buildNavigationReply(matchingNodes.single);
+      return _buildNavigationReply(
+        matchingNodes.single,
+        viaConnector: viaConnector,
+      );
     }
 
     if (preferNearest) {
@@ -220,7 +246,7 @@ class OfflineNavigationFallback {
       if (nearestOutcome.response['ok'] == true) {
         final placeId = nearestOutcome.response['place_id'] as String;
         final node = building.nodeById(placeId)!;
-        return _buildNavigationReply(node);
+        return _buildNavigationReply(node, viaConnector: viaConnector);
       }
       if (nearestOutcome.response['needs_position'] == true) {
         return OfflineFallbackResult(
@@ -237,9 +263,52 @@ class OfflineNavigationFallback {
     );
   }
 
-  OfflineFallbackResult _buildNavigationReply(BuildingNode node) {
+  OfflineFallbackResult _buildFloorTransferReply({
+    required int targetFloor,
+    EdgeKind? viaConnector,
+  }) {
+    final navOutcome = executor.execute('start_navigation', {
+      'target_floor': targetFloor,
+      if (viaConnector != null) 'via_connector': viaConnector.name,
+    });
+    if (navOutcome.response['already_on_floor'] == true) {
+      return OfflineFallbackResult(
+        text: navOutcome.response['message'] as String? ??
+            'Anda sudah berada di Lantai $targetFloor.',
+      );
+    }
+    final proposal = navOutcome.routeProposal;
+    if (proposal == null) {
+      return OfflineFallbackResult(
+        text: navOutcome.response['error'] as String? ??
+            'Rute ke Lantai $targetFloor tidak tersedia.',
+      );
+    }
+    if (proposal.requiresPosition) {
+      return OfflineFallbackResult(
+        text:
+            'Tujuan ke Lantai $targetFloor siap, tetapi posisi Anda belum diketahui. Set posisi dulu lewat Peta atau Scan papan ruangan.',
+        routeProposal: proposal,
+      );
+    }
+    final distStr = '${proposal.walkingDistanceM!.toStringAsFixed(1)} m';
+    final viaPart = proposal.viaConnectorName != null
+        ? ' lewat ${proposal.viaConnectorName}'
+        : '';
+    return OfflineFallbackResult(
+      text:
+          'Rute ke Lantai ${proposal.destinationFloor}$viaPart siap, perkiraan jarak jalan $distStr. Ketuk "Mulai rute" untuk membuka Finder.',
+      routeProposal: proposal,
+    );
+  }
+
+  OfflineFallbackResult _buildNavigationReply(
+    BuildingNode node, {
+    EdgeKind? viaConnector,
+  }) {
     final navOutcome = executor.execute('start_navigation', {
       'place_id': node.id,
+      if (viaConnector != null) 'via_connector': viaConnector.name,
     });
     final proposal = navOutcome.routeProposal;
     if (proposal == null) {
