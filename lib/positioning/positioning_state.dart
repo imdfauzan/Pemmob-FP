@@ -1,0 +1,108 @@
+import 'positioning_math.dart';
+
+/// Current anchored/dead-reckoned position of the user inside the building.
+class UserPosition {
+  const UserPosition({
+    required this.x,
+    required this.y,
+    required this.floor,
+    this.referencePressureHpa,
+    this.anchorLabel,
+  });
+
+  final double x;
+  final double y;
+  final int floor;
+
+  /// Barometer pressure recorded at the moment of anchoring (used in Prompt 4).
+  final double? referencePressureHpa;
+
+  /// Human-readable label of the anchor point (e.g., "Kelas 701" or "Titik Peta").
+  final String? anchorLabel;
+
+  UserPosition copyWith({
+    double? x,
+    double? y,
+    int? floor,
+    double? referencePressureHpa,
+    String? anchorLabel,
+  }) {
+    return UserPosition(
+      x: x ?? this.x,
+      y: y ?? this.y,
+      floor: floor ?? this.floor,
+      referencePressureHpa: referencePressureHpa ?? this.referencePressureHpa,
+      anchorLabel: anchorLabel ?? this.anchorLabel,
+    );
+  }
+}
+
+/// Active 8-meter walk calibration session state.
+class StepCalibrationSession {
+  const StepCalibrationSession({
+    this.isActive = false,
+    this.startStepCount = 0,
+    this.targetDistanceM = PositioningMath.calibrationDistanceM,
+  });
+
+  final bool isActive;
+  final int startStepCount;
+  final double targetDistanceM;
+}
+
+/// Complete positioning and calibration state.
+class PositioningState {
+  const PositioningState({
+    this.position,
+    this.headingOffsetDeg = 0.0,
+    this.hasHeadingCalibration = false,
+    this.stepLengthM = PositioningMath.defaultStepLengthM,
+    this.hasStepCalibration = false,
+    this.latestYawGameDeg,
+    this.latestPressureHpa,
+    this.stepCalibration = const StepCalibrationSession(),
+    this.calibrationLoaded = false,
+  });
+
+  final UserPosition? position;
+  final double headingOffsetDeg;
+  final bool hasHeadingCalibration;
+  final double stepLengthM;
+  final bool hasStepCalibration;
+  final double? latestYawGameDeg;
+  final double? latestPressureHpa;
+  final StepCalibrationSession stepCalibration;
+  final bool calibrationLoaded;
+
+  /// Effective heading in `[0.0, 360.0)` degrees.
+  double get headingDeg {
+    final yaw = latestYawGameDeg ?? 0.0;
+    return PositioningMath.computeHeading(yaw, headingOffsetDeg);
+  }
+
+  PositioningState copyWith({
+    UserPosition? position,
+    bool clearPosition = false,
+    double? headingOffsetDeg,
+    bool? hasHeadingCalibration,
+    double? stepLengthM,
+    bool? hasStepCalibration,
+    double? latestYawGameDeg,
+    double? latestPressureHpa,
+    StepCalibrationSession? stepCalibration,
+    bool? calibrationLoaded,
+  }) {
+    return PositioningState(
+      position: clearPosition ? null : (position ?? this.position),
+      headingOffsetDeg: headingOffsetDeg ?? this.headingOffsetDeg,
+      hasHeadingCalibration:
+          hasHeadingCalibration ?? this.hasHeadingCalibration,
+      stepLengthM: stepLengthM ?? this.stepLengthM,
+      hasStepCalibration: hasStepCalibration ?? this.hasStepCalibration,
+      latestYawGameDeg: latestYawGameDeg ?? this.latestYawGameDeg,
+      latestPressureHpa: latestPressureHpa ?? this.latestPressureHpa,
+      stepCalibration: stepCalibration ?? this.stepCalibration,
+      calibrationLoaded: calibrationLoaded ?? this.calibrationLoaded,
+    );
+  }
+}

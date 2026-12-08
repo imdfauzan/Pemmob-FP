@@ -1,0 +1,488 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/building_providers.dart';
+import '../data/models/building_data.dart';
+import '../routing/astar_router.dart';
+import '../routing/route_result.dart';
+import '../routing/routing_providers.dart';
+import '../sensors/sensor_providers.dart';
+import 'calibration_storage.dart';
+import 'positioning_math.dart';
+import 'positioning_state.dart';
+
+/// Storage provider for persisted calibration values (overridable in tests).
+final calibrationStorageProvider = Provider<CalibrationStorage>(
+  (ref) => const SharedPreferencesCalibrationStorage(),
+);
+
+/// Result of completing a step-length calibration session.
+class StepCalibrationResult {
+  const StepCalibrationResult.success({
+    required this.steps,
+    required this.stepLengthM,
+  })  : isSuccess = true,
+        errorMessage = null;
+
+  const StepCalibrationResult.failure(this.errorMessage)
+      : isSuccess = false,
+        steps = 0,
+        stepLengthM = null;
+
+  final bool isSuccess;
+  final int steps;
+  final double? stepLengthM;
+  final String? errorMessage;
+}
+
+/// Manages heading calibration, step-length calibration, anchor positioning,
+/// and dead-reckoning updates.
+class PositioningNotifier extends Notifier<PositioningState> {
+  @override
+  PositioningState build() {
+    Future.microtask(_loadSavedCalibration);
+    return const PositioningState();
+  }
+
+  Future<void> _loadSavedCalibration() async {
+    try {
+      final stored = await ref.read(calibrationStorageProvider).load();
+      state = state.copyWith(
+        stepLengthM: stored.stepLengthM ?? state.stepLengthM,
+        hasStepCalibration: stored.stepLengthM != null,
+        headingOffsetDeg: stored.headingOffsetDeg ?? state.headingOffsetDeg,
+        hasHeadingCalibration: stored.headingOffsetDeg != null,
+        calibrationLoaded: true,
+      );
+    } catch (_) {
+      state = state.copyWith(calibrationLoaded: true);
+    }
+  }
+
+  /// Updates latest raw yaw from `TYPE_GAME_ROTATION_VECTOR`.
+  void onYawReading(double yawGameDeg) {
+    if (!yawGameDeg.isFinite) return;
+    state = state.copyWith(latestYawGameDeg: yawGameDeg);
+  }
+
+  /// Updates latest raw pressure from `TYPE_PRESSURE` (used for anchor snapshot).
+  void onPressureReading(double hpa) {
+    if (!hpa.isFinite) return;
+    state = state.copyWith(latestPressureHpa: hpa);
+  }
+
+  /// Calibrates heading assuming the phone is flat and pointing toward Tangga 1 (+X, 90°).
+  ///
+  /// Returns `true` if a live yaw reading was available and calibrated.
+  Future<bool> calibrateHeadingFacingEast({double? overrideYawDeg}) async {
+    final yaw = overrideYawDeg ?? state.latestYawGameDeg;
+    if (yaw == null || !yaw.isFinite) {
+      return false;
+    }
+    final offset = PositioningMath.computeHeadingOffset(yaw);
+    state = state.copyWith(
+      headingOffsetDeg: offset,
+      hasHeadingCalibration: true,
+    );
+    await ref.read(calibrationStorageProvider).saveHeadingOffset(offset);
+    return true;
+  }
+
+  /// Starts an 8-meter step-length calibration walk from [currentStepCount].
+  void startStepCalibration(int currentStepCount) {
+    state = state.copyWith(
+      stepCalibration: StepCalibrationSession(
+        isActive: true,
+        startStepCount: currentStepCount,
+      ),
+    );
+  }
+
+  /// Cancels an in-progress step-length calibration walk.
+  void cancelStepCalibration() {
+    state = state.copyWith(
+      stepCalibration: const StepCalibrationSession(),
+    );
+  }
+
+  /// Finishes the 8-meter walk and persists `L = 8 / steps`.
+  Future<StepCalibrationResult> finishStepCalibration(
+    int currentStepCount,
+  ) async {
+    final session = state.stepCalibration;
+    if (!session.isActive) {
+      return const StepCalibrationResult.failure(
+        'Kalibrasi langkah belum dimulai.',
+      );
+    }
+    final steps = currentStepCount - session.startStepCount;
+    if (steps <= 0) {
+      state = state.copyWith(stepCalibration: const StepCalibrationSession());
+      return const StepCalibrationResult.failure(
+        'Jumlah langkah 0. Berjalan 8 meter terlebih dahulu sebelum menyimpan.',
+      );
+    }
+
+    final computed = PositioningMath.computeStepLength(
+      steps,
+      distanceM: session.targetDistanceM,
+    );
+    state = state.copyWith(stepCalibration: const StepCalibrationSession());
+
+    if (computed == null) {
+      return StepCalibrationResult.failure(
+        'Hasil panjang langkah dari $steps langkah tidak valid '
+        '(harus antara ${PositioningMath.minValidStepLengthM}–'
+        '${PositioningMath.maxValidStepLengthM} m).',
+      );
+    }
+
+    state = state.copyWith(
+      stepLengthM: computed,
+      hasStepCalibration: true,
+    );
+    await ref.read(calibrationStorageProvider).saveStepLength(computed);
+    return StepCalibrationResult.success(
+      steps: steps,
+      stepLengthM: computed,
+    );
+  }
+
+  /// Resets step length back to default 0.65 m and heading offset to 0°.
+  Future<void> resetCalibration() async {
+    state = state.copyWith(
+      stepLengthM: PositioningMath.defaultStepLengthM,
+      hasStepCalibration: false,
+      headingOffsetDeg: 0.0,
+      hasHeadingCalibration: false,
+      stepCalibration: const StepCalibrationSession(),
+    );
+    await ref.read(calibrationStorageProvider).clear();
+  }
+
+  /// Sets the user's anchor position per PRD Section 8:
+  /// `x` clamped to corridor, `y = 0`, `floor = active floor`,
+  /// `referencePressureHpa = current pressure`.
+  void setPositionAnchor({
+    required double x,
+    required double y,
+    required int floor,
+    required CorridorBounds corridor,
+    String? label,
+  }) {
+    final matched = PositioningMath.mapMatch(
+      x: x,
+      y: y,
+      corridor: corridor,
+    );
+    state = state.copyWith(
+      position: UserPosition(
+        x: matched.x,
+        y: matched.y,
+        floor: floor,
+        referencePressureHpa: state.latestPressureHpa,
+        anchorLabel: label,
+      ),
+    );
+  }
+
+  /// Clears the current user position.
+  void clearPosition() {
+    state = state.copyWith(clearPosition: true);
+  }
+
+  /// Advances user position by one dead-reckoning step along current [headingDeg].
+  void onStepDetected(CorridorBounds corridor) {
+    final pos = state.position;
+    if (pos == null) return;
+    final next = PositioningMath.applyDeadReckoningStep(
+      x: pos.x,
+      y: pos.y,
+      headingDeg: state.headingDeg,
+      stepLengthM: state.stepLengthM,
+      corridor: corridor,
+    );
+    state = state.copyWith(
+      position: pos.copyWith(x: next.x, y: next.y),
+    );
+  }
+
+  /// Simulates [count] steps for debug testing, updating both step count and dead reckoning.
+  void simulateSteps(int count, {CorridorBounds? corridor}) {
+    if (count <= 0) return;
+    final stepNotifier = ref.read(stepCountProvider.notifier);
+    final bounds = corridor ??
+        ref.read(buildingDataProvider).asData?.value.building.corridor;
+    for (var i = 0; i < count; i++) {
+      stepNotifier.increment();
+      if (bounds != null) {
+        onStepDetected(bounds);
+      }
+    }
+  }
+}
+
+final positioningProvider =
+    NotifierProvider<PositioningNotifier, PositioningState>(
+  PositioningNotifier.new,
+);
+
+/// Keeps positioning fed by the shared sensor stream providers while active,
+/// ensuring zero duplicate hardware listeners and zero double step counting.
+final positioningSensorBridgeProvider = Provider.autoDispose<void>((ref) {
+  final active = ref.watch(positioningSensorsActiveProvider);
+  if (!active) return;
+
+  ref.listen<AsyncValue<dynamic>>(gameRotationStreamProvider, (_, next) {
+    next.whenData((reading) {
+      ref.read(positioningProvider.notifier).onYawReading(reading.yawDeg);
+    });
+  });
+
+  ref.listen<AsyncValue<dynamic>>(pressureStreamProvider, (_, next) {
+    next.whenData((reading) {
+      ref.read(positioningProvider.notifier).onPressureReading(reading.hpa);
+    });
+  });
+
+  ref.listen<AsyncValue<dynamic>>(stepDetectorStreamProvider, (_, next) {
+    next.whenData((_) {
+      final bounds =
+          ref.read(buildingDataProvider).asData?.value.building.corridor;
+      if (bounds != null) {
+        ref.read(positioningProvider.notifier).onStepDetected(bounds);
+      }
+    });
+  });
+});
+
+/// Snapshot of live Finder guidance computed from user position, heading, and A* route.
+class FinderGuidance {
+  const FinderGuidance({
+    required this.destination,
+    required this.route,
+    required this.nextWaypoint,
+    required this.arrowAngleDeg,
+    required this.remainingWalkDistanceM,
+    required this.remainingCorridorDistanceM,
+    required this.isAligned,
+    required this.hasArrived,
+    required this.needsFloorChange,
+    this.floorChangeInstruction,
+    this.doorSide,
+  });
+
+  final BuildingNode destination;
+  final RouteResult route;
+  final BuildingNode nextWaypoint;
+
+  /// Relative turn angle in `[-180, 180)` degrees.
+  final double arrowAngleDeg;
+
+  /// Remaining walking distance in meters (lift/stairs weights excluded).
+  final double remainingWalkDistanceM;
+
+  /// Remaining horizontal corridor distance to destination on destination floor.
+  final double remainingCorridorDistanceM;
+
+  /// True when `|arrowAngleDeg| < 15°`.
+  final bool isAligned;
+
+  /// True when on destination floor and remaining corridor distance <= 2.0 m.
+  final bool hasArrived;
+
+  /// True when user must take lift/stairs to reach destination floor.
+  final bool needsFloorChange;
+  final String? floorChangeInstruction;
+  final DoorSide? doorSide;
+}
+
+/// Computes live [FinderGuidance] from the user's current position and chosen destination.
+final finderGuidanceProvider = Provider<FinderGuidance?>((ref) {
+  final building = ref.watch(buildingDataProvider).asData?.value;
+  final router = ref.watch(aStarRouterProvider);
+  final positioning = ref.watch(positioningProvider);
+  final selection = ref.watch(routeSelectionProvider);
+
+  final pos = positioning.position;
+  final destId = selection.destinationId;
+  if (building == null || router == null || pos == null || destId == null) {
+    return null;
+  }
+
+  final destination = building.nodeById(destId);
+  if (destination == null) return null;
+
+  return computeFinderGuidance(
+    building: building,
+    router: router,
+    position: pos,
+    headingDeg: positioning.headingDeg,
+    destination: destination,
+  );
+});
+
+/// Pure function computing [FinderGuidance] for a given position, heading, and destination.
+FinderGuidance? computeFinderGuidance({
+  required BuildingData building,
+  required AStarRouter router,
+  required UserPosition position,
+  required double headingDeg,
+  required BuildingNode destination,
+}) {
+  // Anchor route search to the nearest corridor node on the user's current floor.
+  final nearestNode = _findNearestCorridorNode(building, position);
+  if (nearestNode == null) return null;
+
+  final route = router.findRoute(nearestNode.id, destination.id);
+  if (route == null) return null;
+
+  final currentFloorSegments = route.floorSegments(position.floor);
+  final currentSegment = currentFloorSegments.isNotEmpty
+      ? currentFloorSegments.first
+      : <BuildingNode>[destination];
+  final mergedWaypoints =
+      PositioningMath.mergeCollinearWaypoints(currentSegment);
+
+  // Pick the first waypoint beyond the 1.5 m reach radius, also skipping any
+  // leading waypoint that is already behind the user along the next segment.
+  var targetIndex = 0;
+  while (targetIndex < mergedWaypoints.length - 1) {
+    final wp = mergedWaypoints[targetIndex];
+    final next = mergedWaypoints[targetIndex + 1];
+    final distToWp =
+        PositioningMath.distance2D(position.x, position.y, wp.x, wp.y);
+    final segDx = next.x - wp.x;
+    final segDy = next.y - wp.y;
+    final userDx = position.x - wp.x;
+    final userDy = position.y - wp.y;
+    final isPastWaypoint = (userDx * segDx + userDy * segDy) > 0;
+    if (distToWp <= PositioningMath.waypointReachRadiusM || isPastWaypoint) {
+      targetIndex++;
+    } else {
+      break;
+    }
+  }
+  final nextWaypoint = mergedWaypoints[targetIndex];
+
+  // Remaining walk distance = distance from live pos to nextWaypoint +
+  // remaining walk along mergedWaypoints on current floor +
+  // walk steps on subsequent floors (never including lift/stairs weights!).
+  var remainingCurrentFloorWalk = PositioningMath.distance2D(
+    position.x,
+    position.y,
+    nextWaypoint.x,
+    nextWaypoint.y,
+  );
+  for (var i = targetIndex; i < mergedWaypoints.length - 1; i++) {
+    final a = mergedWaypoints[i];
+    final b = mergedWaypoints[i + 1];
+    remainingCurrentFloorWalk += PositioningMath.distance2D(a.x, a.y, b.x, b.y);
+  }
+
+  var otherFloorsWalk = 0.0;
+  for (final step in route.steps) {
+    if (step.kind == EdgeKind.walk && step.from.floor != position.floor) {
+      otherFloorsWalk += step.walkDistanceM;
+    }
+  }
+  final totalRemainingWalk = remainingCurrentFloorWalk + otherFloorsWalk;
+
+  final sameFloor = position.floor == destination.floor;
+  final remainingCorridorDist = sameFloor
+      ? (destination.x - position.x).abs()
+      : (mergedWaypoints.last.x - position.x).abs();
+
+  final hasArrived = sameFloor &&
+      remainingCorridorDist <= PositioningMath.arrivalCorridorDistanceM;
+
+  // Floor transition guidance when destination is on another floor.
+  final transitions = route.floorTransitions;
+  final needsFloorChange = !sameFloor && transitions.isNotEmpty;
+  String? floorChangeInstruction;
+  if (needsFloorChange) {
+    final transition = transitions.first;
+    final viaName = transition.from.name ?? transition.from.id;
+    final verb = destination.floor > position.floor ? 'Naik' : 'Turun';
+    final distToPortal = PositioningMath.distance2D(
+      position.x,
+      position.y,
+      transition.from.x,
+      transition.from.y,
+    );
+    if (distToPortal <= PositioningMath.arrivalCorridorDistanceM ||
+        remainingCorridorDist <= PositioningMath.arrivalCorridorDistanceM) {
+      floorChangeInstruction = '$verb $viaName ke Lantai ${destination.floor}';
+    } else {
+      floorChangeInstruction =
+          'Menuju $viaName untuk ke Lantai ${destination.floor}';
+    }
+  }
+
+  final arrowAngleDeg = PositioningMath.computeArrowAngleDeg(
+    fromX: position.x,
+    fromY: position.y,
+    toX: nextWaypoint.x,
+    toY: nextWaypoint.y,
+    headingDeg: headingDeg,
+  );
+  final isAligned =
+      arrowAngleDeg.abs() < PositioningMath.alignmentThresholdDeg;
+
+  final travelDirX = destination.x - position.x;
+  final doorSide = hasArrived
+      ? PositioningMath.determineDoorSide(
+          doorY: destination.y,
+          headingDeg: headingDeg,
+          fallbackTravelDirX: travelDirX,
+        )
+      : null;
+
+  return FinderGuidance(
+    destination: destination,
+    route: route,
+    nextWaypoint: nextWaypoint,
+    arrowAngleDeg: arrowAngleDeg,
+    remainingWalkDistanceM: totalRemainingWalk,
+    remainingCorridorDistanceM: remainingCorridorDist,
+    isAligned: isAligned,
+    hasArrived: hasArrived,
+    needsFloorChange: needsFloorChange,
+    floorChangeInstruction: floorChangeInstruction,
+    doorSide: doorSide,
+  );
+}
+
+BuildingNode? _findNearestCorridorNode(
+  BuildingData building,
+  UserPosition position,
+) {
+  final floorNodes = building.nodesOnFloor(position.floor);
+  if (floorNodes.isEmpty) return null;
+
+  final corridorNodes = floorNodes
+      .where((n) => n.type == NodeType.corridor || n.type == NodeType.stairs)
+      .toList(growable: false);
+  final candidates = corridorNodes.isNotEmpty ? corridorNodes : floorNodes;
+
+  var best = candidates.first;
+  var bestDist = PositioningMath.distance2D(
+    position.x,
+    position.y,
+    best.x,
+    best.y,
+  );
+  for (var i = 1; i < candidates.length; i++) {
+    final node = candidates[i];
+    final d = PositioningMath.distance2D(
+      position.x,
+      position.y,
+      node.x,
+      node.y,
+    );
+    if (d < bestDist) {
+      bestDist = d;
+      best = node;
+    }
+  }
+  return best;
+}

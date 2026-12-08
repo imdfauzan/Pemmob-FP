@@ -1,17 +1,961 @@
+import 'dart:math' as math;
+
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants/app_tabs.dart';
-import '../widgets/empty_screen_placeholder.dart';
+import '../../core/geo/coordinate_converter.dart';
+import '../../core/theme/app_theme.dart';
+import '../../data/building_providers.dart';
+import '../../data/models/building_data.dart';
+import '../../positioning/positioning_providers.dart';
+import '../../positioning/positioning_state.dart';
+import '../../routing/route_result.dart';
+import '../../routing/routing_providers.dart';
+import '../navigation/app_shell.dart';
 
-/// Screen 1: Map & floor plan view (Stage 1 placeholder).
-class MapScreen extends StatelessWidget {
+/// Optional custom [TileProvider] for [MapScreen] (overridden in widget tests
+/// to avoid live network tile requests).
+final mapTileProviderProvider = Provider<TileProvider?>((ref) => null);
+
+/// Screen 1: Interactive OSM + Tower 2 ITS floor plan map with A* routing.
+class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
 
   @override
+  ConsumerState<MapScreen> createState() => _MapScreenState();
+}
+
+class _MapScreenState extends ConsumerState<MapScreen> {
+  static const String _osmUserAgentPackageName = 'com.fauzan.navbuilding';
+  static const double _defaultZoom = 19.8;
+
+  final MapController _mapController = MapController();
+  bool _isSettingPosition = false;
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  void _recenter(CoordinateConverter converter) {
+    _mapController.move(converter.buildingCenter, _defaultZoom);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return const EmptyScreenPlaceholder(
-      tab: AppTab.map,
-      subtitle: 'Layar Peta (OSM & denah lantai 7 / 9) — belum diisi.',
+    final buildingAsync = ref.watch(buildingDataProvider);
+    final selectedFloor = ref.watch(selectedFloorProvider);
+    final selection = ref.watch(routeSelectionProvider);
+    final activeRoute = ref.watch(activeRouteProvider);
+    final positioning = ref.watch(positioningProvider);
+    final customTileProvider = ref.watch(mapTileProviderProvider);
+
+    return buildingAsync.when(
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (err, _) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text('Gagal memuat peta gedung: $err'),
+        ),
+      ),
+      data: (data) {
+        final converter = CoordinateConverter(data.building);
+        final doorNodes = data
+            .nodesOnFloor(selectedFloor)
+            .where((n) => n.type != NodeType.corridor)
+            .toList(growable: false);
+
+        final routePolylines = <Polyline>[];
+        if (activeRoute != null) {
+          for (final segment in activeRoute.floorSegments(selectedFloor)) {
+            if (segment.length < 2) continue;
+            final points = segment
+                .map(converter.nodeToLatLng)
+                .toList(growable: false);
+            routePolylines.add(
+              Polyline(
+                points: points,
+                strokeWidth: 9,
+                color: Colors.white.withValues(alpha: 0.9),
+              ),
+            );
+            routePolylines.add(
+              Polyline(
+                points: points,
+                strokeWidth: 5,
+                color: AppTheme.seedColor,
+              ),
+            );
+          }
+        }
+
+        final originNode = selection.originId == null
+            ? null
+            : data.nodeById(selection.originId!);
+        final destNode = selection.destinationId == null
+            ? null
+            : data.nodeById(selection.destinationId!);
+        final userPosition = positioning.position;
+        final showUserMarker =
+            userPosition != null && userPosition.floor == selectedFloor;
+
+        return Stack(
+          children: [
+            FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: converter.buildingCenter,
+                initialZoom: _defaultZoom,
+                minZoom: 16,
+                maxZoom: 22,
+                onTap: (_, latLng) {
+                  if (!_isSettingPosition) return;
+                  final local = converter.toLocalMeters(latLng);
+                  ref.read(positioningProvider.notifier).setPositionAnchor(
+                        x: local.x,
+                        y: local.y,
+                        floor: selectedFloor,
+                        corridor: data.building.corridor,
+                        label: 'Titik Peta',
+                      );
+                  final anchored = ref.read(positioningProvider).position;
+                  setState(() => _isSettingPosition = false);
+                  if (anchored != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Posisi sekarang diset: Lt. ${anchored.floor}, '
+                          'x=${anchored.x.toStringAsFixed(1)} m, y=0.0 m',
+                        ),
+                      ),
+                    );
+                  }
+                },
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: _osmUserAgentPackageName,
+                  maxNativeZoom: 19,
+                  maxZoom: 22,
+                  tileProvider: customTileProvider,
+                ),
+                PolygonLayer(
+                  polygons: [
+                    Polygon(
+                      points: converter.buildingBoundsPolygon,
+                      color: const Color(0xFF1E293B).withValues(alpha: 0.14),
+                      borderColor: const Color(0xFF334155)
+                          .withValues(alpha: 0.85),
+                      borderStrokeWidth: 2,
+                    ),
+                    Polygon(
+                      points: converter.corridorPolygon,
+                      color: const Color(0xFFFFFFFF).withValues(alpha: 0.78),
+                      borderColor: AppTheme.seedColor.withValues(alpha: 0.7),
+                      borderStrokeWidth: 1.5,
+                    ),
+                  ],
+                ),
+                if (routePolylines.isNotEmpty)
+                  PolylineLayer(polylines: routePolylines),
+                MarkerLayer(
+                  markers: [
+                    for (final node in doorNodes)
+                      _buildDoorMarker(
+                        context: context,
+                        node: node,
+                        corridor: data.building.corridor,
+                        point: converter.nodeToLatLng(node),
+                        isOrigin: node.id == selection.originId,
+                        isDestination: node.id == selection.destinationId,
+                      ),
+                    if (showUserMarker)
+                      _buildUserPositionMarker(
+                        position: userPosition,
+                        headingDeg: positioning.headingDeg,
+                        point: converter.toLatLng(
+                          userPosition.x,
+                          userPosition.y,
+                        ),
+                      ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 86, right: 8),
+                  child: SimpleAttributionLayer(
+                    builder: (_) => const Text('© OpenStreetMap contributors'),
+                  ),
+                ),
+              ],
+            ),
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _TopHeaderBar(
+                      buildingName: data.building.name,
+                      floors: data.floors,
+                      selectedFloor: selectedFloor,
+                      onSelectFloor: (floor) => ref
+                          .read(selectedFloorProvider.notifier)
+                          .selectFloor(floor),
+                      onRecenter: () => _recenter(converter),
+                    ),
+                    const SizedBox(height: 8),
+                    _RoutePickerCard(
+                      origin: originNode,
+                      destination: destNode,
+                      activeRoute: activeRoute,
+                      selectedFloor: selectedFloor,
+                      onPickOrigin: () => _openNodePicker(
+                        context: context,
+                        title: 'Pilih Titik Asal',
+                        nodes: data.destinationNodes(),
+                        selectedId: selection.originId,
+                        onSelected: (node) {
+                          ref
+                              .read(routeSelectionProvider.notifier)
+                              .setOrigin(node.id);
+                          ref
+                              .read(selectedFloorProvider.notifier)
+                              .selectFloor(node.floor);
+                        },
+                      ),
+                      onPickDestination: () => _openNodePicker(
+                        context: context,
+                        title: 'Pilih Tujuan',
+                        nodes: data.destinationNodes(),
+                        selectedId: selection.destinationId,
+                        onSelected: (node) {
+                          ref
+                              .read(routeSelectionProvider.notifier)
+                              .setDestination(node.id);
+                        },
+                      ),
+                      onSwap: () =>
+                          ref.read(routeSelectionProvider.notifier).swap(),
+                      onClear: () =>
+                          ref.read(routeSelectionProvider.notifier).clear(),
+                      onSwitchFloor: (floor) => ref
+                          .read(selectedFloorProvider.notifier)
+                          .selectFloor(floor),
+                      onOpenFinder: () => ref
+                          .read(selectedTabProvider.notifier)
+                          .select(AppTab.finder),
+                    ),
+                    if (_isSettingPosition) ...[
+                      const SizedBox(height: 8),
+                      GlassPill(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.touch_app_rounded,
+                              size: 16,
+                              color: AppTheme.seedColor,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Ketuk titik di peta untuk set posisi (Lt. $selectedFloor)',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 12,
+              bottom: 92,
+              child: GlassPill(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: TextButton.icon(
+                  onPressed: () {
+                    setState(() => _isSettingPosition = !_isSettingPosition);
+                  },
+                  icon: Icon(
+                    _isSettingPosition
+                        ? Icons.close_rounded
+                        : Icons.my_location_rounded,
+                    size: 18,
+                    color: _isSettingPosition
+                        ? const Color(0xFFDC2626)
+                        : AppTheme.seedColor,
+                  ),
+                  label: Text(
+                    _isSettingPosition ? 'Batal set posisi' : 'Set posisi sekarang',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: _isSettingPosition
+                          ? const Color(0xFFDC2626)
+                          : const Color(0xFF0F172A),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Marker _buildUserPositionMarker({
+    required UserPosition position,
+    required double headingDeg,
+    required LatLng point,
+  }) {
+    return Marker(
+      point: point,
+      width: 44,
+      height: 44,
+      alignment: Alignment.center,
+      child: Tooltip(
+        message:
+            'Posisi Anda (Lt. ${position.floor}, x=${position.x.toStringAsFixed(1)} m)',
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppTheme.seedColor.withValues(alpha: 0.22),
+              ),
+            ),
+            Transform.rotate(
+              angle: headingDeg * math.pi / 180.0,
+              child: const Icon(
+                Icons.navigation_rounded,
+                size: 20,
+                color: AppTheme.seedColor,
+              ),
+            ),
+            Container(
+              width: 12,
+              height: 12,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppTheme.seedColor,
+                border: Border.all(color: Colors.white, width: 2.2),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Marker _buildDoorMarker({
+    required BuildContext context,
+    required BuildingNode node,
+    required CorridorBounds corridor,
+    required LatLng point,
+    required bool isOrigin,
+    required bool isDestination,
+  }) {
+    final color = isOrigin
+        ? const Color(0xFF16A34A)
+        : isDestination
+        ? const Color(0xFFDC2626)
+        : _colorForNodeType(node.type);
+
+    final label = _shortLabel(node);
+
+    return Marker(
+      point: point,
+      width: 96,
+      height: 52,
+      alignment: Alignment.center,
+      child: GestureDetector(
+        onTap: () => _showNodeActionSheet(context, node, corridor),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.94),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: color,
+                  width: (isOrigin || isDestination) ? 2 : 1.2,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.14),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(_iconForNodeType(node.type), size: 12, color: color),
+                  const SizedBox(width: 3),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 2),
+            Container(
+              width: (isOrigin || isDestination) ? 12 : 9,
+              height: (isOrigin || isDestination) ? 12 : 9,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 1.8),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showNodeActionSheet(
+    BuildContext context,
+    BuildingNode node,
+    CorridorBounds corridor,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  node.name ?? node.id,
+                  style: Theme.of(sheetContext).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Lantai ${node.floor} • x=${node.x.toStringAsFixed(1)} m, y=${node.y.toStringAsFixed(1)} m',
+                  style: Theme.of(sheetContext).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      ref.read(positioningProvider.notifier).setPositionAnchor(
+                            x: node.x,
+                            y: node.y,
+                            floor: node.floor,
+                            corridor: corridor,
+                            label: node.name ?? node.id,
+                          );
+                      ref
+                          .read(routeSelectionProvider.notifier)
+                          .setOrigin(node.id);
+                      ref
+                          .read(selectedFloorProvider.notifier)
+                          .selectFloor(node.floor);
+                      Navigator.of(sheetContext).pop();
+                    },
+                    icon: const Icon(Icons.my_location_rounded),
+                    label: const Text('Set Posisi Sekarang'),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: () {
+                          ref
+                              .read(routeSelectionProvider.notifier)
+                              .setOrigin(node.id);
+                          Navigator.of(sheetContext).pop();
+                        },
+                        icon: const Icon(Icons.trip_origin),
+                        label: const Text('Jadikan Asal'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          ref
+                              .read(routeSelectionProvider.notifier)
+                              .setDestination(node.id);
+                          Navigator.of(sheetContext).pop();
+                        },
+                        icon: const Icon(Icons.flag_rounded),
+                        label: const Text('Jadikan Tujuan'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _openNodePicker({
+    required BuildContext context,
+    required String title,
+    required List<BuildingNode> nodes,
+    required String? selectedId,
+    required ValueChanged<BuildingNode> onSelected,
+  }) async {
+    final sorted = [...nodes]
+      ..sort((a, b) {
+        final floorCmp = a.floor.compareTo(b.floor);
+        if (floorCmp != 0) return floorCmp;
+        return (a.name ?? a.id).compareTo(b.name ?? b.id);
+      });
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.65,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                  child: Text(
+                    title,
+                    style: Theme.of(sheetContext).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: sorted.length,
+                    itemBuilder: (context, index) {
+                      final node = sorted[index];
+                      final isSelected = node.id == selectedId;
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: _colorForNodeType(node.type)
+                              .withValues(alpha: 0.14),
+                          child: Icon(
+                            _iconForNodeType(node.type),
+                            color: _colorForNodeType(node.type),
+                            size: 20,
+                          ),
+                        ),
+                        title: Text(node.name ?? node.id),
+                        subtitle: Text('Lantai ${node.floor}'),
+                        trailing: isSelected
+                            ? const Icon(
+                                Icons.check_circle,
+                                color: AppTheme.seedColor,
+                              )
+                            : null,
+                        onTap: () {
+                          onSelected(node);
+                          Navigator.of(sheetContext).pop();
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  static String _shortLabel(BuildingNode node) {
+    if (node.ocr != null && node.ocr != 'TOILET') {
+      return node.ocr!;
+    }
+    return switch (node.type) {
+      NodeType.toilet => 'Toilet',
+      NodeType.lift => node.name ?? 'Lift',
+      NodeType.stairs => (node.name ?? node.id).replaceFirst(
+        'Tangga Darurat',
+        'Tangga',
+      ),
+      _ => node.name ?? node.id,
+    };
+  }
+
+  static Color _colorForNodeType(NodeType type) {
+    return switch (type) {
+      NodeType.classRoom => const Color(0xFF0A84FF),
+      NodeType.lab => const Color(0xFF7C3AED),
+      NodeType.toilet => const Color(0xFF0891B2),
+      NodeType.lift => const Color(0xFFD97706),
+      NodeType.stairs => const Color(0xFF475569),
+      NodeType.corridor => const Color(0xFF64748B),
+    };
+  }
+
+  static IconData _iconForNodeType(NodeType type) {
+    return switch (type) {
+      NodeType.classRoom => Icons.meeting_room_rounded,
+      NodeType.lab => Icons.science_rounded,
+      NodeType.toilet => Icons.wc_rounded,
+      NodeType.lift => Icons.elevator_rounded,
+      NodeType.stairs => Icons.stairs_rounded,
+      NodeType.corridor => Icons.circle,
+    };
+  }
+}
+
+class _TopHeaderBar extends StatelessWidget {
+  const _TopHeaderBar({
+    required this.buildingName,
+    required this.floors,
+    required this.selectedFloor,
+    required this.onSelectFloor,
+    required this.onRecenter,
+  });
+
+  final String buildingName;
+  final List<int> floors;
+  final int selectedFloor;
+  final ValueChanged<int> onSelectFloor;
+  final VoidCallback onRecenter;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: GlassPill(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.apartment_rounded,
+                  size: 18,
+                  color: AppTheme.seedColor,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    buildingName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        GlassPill(
+          padding: const EdgeInsets.all(4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final floor in floors)
+                _FloorChip(
+                  floor: floor,
+                  selected: floor == selectedFloor,
+                  onTap: () => onSelectFloor(floor),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        GlassPill(
+          padding: EdgeInsets.zero,
+          child: IconButton(
+            tooltip: 'Pusatkan peta',
+            icon: const Icon(Icons.my_location_rounded, size: 20),
+            onPressed: onRecenter,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _FloorChip extends StatelessWidget {
+  const _FloorChip({
+    required this.floor,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final int floor;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          color: selected ? AppTheme.seedColor : Colors.transparent,
+        ),
+        child: Text(
+          'Lt. $floor',
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+            color: selected ? Colors.white : const Color(0xFF334155),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoutePickerCard extends StatelessWidget {
+  const _RoutePickerCard({
+    required this.origin,
+    required this.destination,
+    required this.activeRoute,
+    required this.selectedFloor,
+    required this.onPickOrigin,
+    required this.onPickDestination,
+    required this.onSwap,
+    required this.onClear,
+    required this.onSwitchFloor,
+    required this.onOpenFinder,
+  });
+
+  final BuildingNode? origin;
+  final BuildingNode? destination;
+  final RouteResult? activeRoute;
+  final int selectedFloor;
+  final VoidCallback onPickOrigin;
+  final VoidCallback onPickDestination;
+  final VoidCallback onSwap;
+  final VoidCallback onClear;
+  final ValueChanged<int> onSwitchFloor;
+  final VoidCallback onOpenFinder;
+
+  @override
+  Widget build(BuildContext context) {
+    final otherFloors =
+        activeRoute?.floorsInvolved
+            .where((f) => f != selectedFloor)
+            .toList(growable: false) ??
+        const <int>[];
+
+    return GlassPill(
+      borderRadius: 24,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  children: [
+                    _SelectorButton(
+                      icon: Icons.trip_origin,
+                      iconColor: const Color(0xFF16A34A),
+                      label: origin == null
+                          ? 'Pilih asal...'
+                          : 'Lt. ${origin!.floor} • ${origin!.name ?? origin!.id}',
+                      isPlaceholder: origin == null,
+                      onTap: onPickOrigin,
+                    ),
+                    const SizedBox(height: 6),
+                    _SelectorButton(
+                      icon: Icons.flag_rounded,
+                      iconColor: const Color(0xFFDC2626),
+                      label: destination == null
+                          ? 'Pilih tujuan...'
+                          : 'Lt. ${destination!.floor} • ${destination!.name ?? destination!.id}',
+                      isPlaceholder: destination == null,
+                      onTap: onPickDestination,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Tukar asal & tujuan',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.swap_vert_rounded, size: 20),
+                    onPressed: (origin != null || destination != null)
+                        ? onSwap
+                        : null,
+                  ),
+                  if (origin != null || destination != null)
+                    IconButton(
+                      tooltip: 'Hapus rute',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: onClear,
+                    ),
+                ],
+              ),
+            ],
+          ),
+          if (activeRoute != null) ...[
+            const Divider(height: 14),
+            Row(
+              children: [
+                const Icon(
+                  Icons.directions_walk_rounded,
+                  size: 18,
+                  color: AppTheme.seedColor,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _routeSummaryText(activeRoute!),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF0F172A),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final floor in otherFloors)
+                    ActionChip(
+                      label: Text('Lihat Lt. $floor'),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => onSwitchFloor(floor),
+                    ),
+                  ActionChip(
+                    avatar: const Icon(Icons.explore_rounded, size: 16),
+                    label: const Text('Buka Finder'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: onOpenFinder,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static String _routeSummaryText(RouteResult route) {
+    final dist = '${route.walkingDistanceM.toStringAsFixed(1)} m';
+    final transitions = route.floorTransitions;
+    if (transitions.isEmpty) {
+      return 'Jarak jalan: $dist';
+    }
+    final via = transitions.first.from.name ?? transitions.first.from.id;
+    return 'Jalan $dist • Lewat $via (Lt. ${route.origin.floor} → Lt. ${route.destination.floor})';
+  }
+}
+
+class _SelectorButton extends StatelessWidget {
+  const _SelectorButton({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.isPlaceholder,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final bool isPlaceholder;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          color: Colors.white.withValues(alpha: 0.72),
+          border: Border.all(
+            color: const Color(0xFFCBD5E1).withValues(alpha: 0.8),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: iconColor),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: isPlaceholder
+                      ? const Color(0xFF64748B)
+                      : const Color(0xFF0F172A),
+                  fontWeight: isPlaceholder ? FontWeight.w500 : FontWeight.w600,
+                ),
+              ),
+            ),
+            const Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: Color(0xFF64748B),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

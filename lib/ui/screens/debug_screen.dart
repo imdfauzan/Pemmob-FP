@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -5,6 +6,8 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/building_providers.dart';
+import '../../positioning/positioning_providers.dart';
+import '../../positioning/positioning_state.dart';
 import '../../sensors/models/sensor_readings.dart';
 import '../../sensors/sensor_providers.dart';
 
@@ -67,6 +70,8 @@ class DebugScreen extends ConsumerWidget {
                 'Listener dimatikan karena layar Debug tidak sedang dibuka.',
               ),
             ),
+          const SizedBox(height: 12),
+          const _CalibrationAndSimulationCard(),
         ],
       ),
     );
@@ -135,6 +140,199 @@ class _SystemStatusCard extends StatelessWidget {
     if (status.isRestricted) return 'Dibatasi';
     if (status.isLimited) return 'Terbatas';
     return status.name;
+  }
+}
+
+class _CalibrationAndSimulationCard extends ConsumerWidget {
+  const _CalibrationAndSimulationCard();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final positioning = ref.watch(positioningProvider);
+    final stepCount = ref.watch(stepCountProvider);
+    final session = positioning.stepCalibration;
+    final calibrationSteps =
+        session.isActive ? (stepCount - session.startStepCount) : 0;
+
+    return GlassPill(
+      borderRadius: 24,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Kalibrasi Arah & Panjang Langkah',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await ref
+                      .read(positioningProvider.notifier)
+                      .resetCalibration();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Kalibrasi direset ke nilai default.'),
+                    ),
+                  );
+                },
+                child: const Text('Reset Kalibrasi'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _PositionSummaryText(positioning: positioning),
+          const SizedBox(height: 10),
+          FilledButton.tonalIcon(
+            onPressed: () async {
+              final ok = await ref
+                  .read(positioningProvider.notifier)
+                  .calibrateHeadingFacingEast();
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Arah dikalibrasi (hadap Tangga 1 / +X = 90°).'
+                        : 'Menunggu pembacaan Game Rotation Vector untuk kalibrasi arah.',
+                  ),
+                ),
+              );
+            },
+            icon: const Icon(Icons.explore_rounded),
+            label: const Text('Kalibrasi Arah (Hadap Tangga 1 / +X)'),
+          ),
+          const SizedBox(height: 8),
+          if (!session.isActive)
+            OutlinedButton.icon(
+              onPressed: () {
+                ref
+                    .read(positioningProvider.notifier)
+                    .startStepCalibration(stepCount);
+              },
+              icon: const Icon(Icons.directions_walk_rounded),
+              label: const Text('Mulai Kalibrasi Langkah (Jalan 8 m)'),
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Sedang kalibrasi 8 m (10 ubin) • Langkah tercatat: $calibrationSteps',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.seedColor,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () async {
+                          final result = await ref
+                              .read(positioningProvider.notifier)
+                              .finishStepCalibration(stepCount);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                result.isSuccess
+                                    ? 'Panjang langkah tersimpan: '
+                                        '${result.stepLengthM!.toStringAsFixed(2)} m '
+                                        '(${result.steps} langkah)'
+                                    : result.errorMessage ??
+                                        'Gagal menyimpan kalibrasi langkah.',
+                              ),
+                            ),
+                          );
+                        },
+                        child: const Text('Selesai 8 m & Simpan'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: () => ref
+                          .read(positioningProvider.notifier)
+                          .cancelStepCalibration(),
+                      child: const Text('Batal'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          if (kDebugMode) ...[
+            const Divider(height: 20),
+            Text(
+              'Simulasi Langkah (Mode Debug)',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonal(
+                  onPressed: () =>
+                      ref.read(positioningProvider.notifier).simulateSteps(1),
+                  child: const Text('+1 Langkah'),
+                ),
+                FilledButton.tonal(
+                  onPressed: () =>
+                      ref.read(positioningProvider.notifier).simulateSteps(5),
+                  child: const Text('+5 Langkah'),
+                ),
+                FilledButton.tonal(
+                  onPressed: () =>
+                      ref.read(positioningProvider.notifier).simulateSteps(10),
+                  child: const Text('+10 Langkah'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PositionSummaryText extends StatelessWidget {
+  const _PositionSummaryText({required this.positioning});
+
+  final PositioningState positioning;
+
+  @override
+  Widget build(BuildContext context) {
+    final pos = positioning.position;
+    final posText = pos == null
+        ? 'Belum diset (ketuk peta / pintu di layar Peta)'
+        : 'Lt. ${pos.floor} • x=${pos.x.toStringAsFixed(2)} m, '
+            'y=${pos.y.toStringAsFixed(2)} m'
+            '${pos.anchorLabel != null ? ' (${pos.anchorLabel})' : ''}';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Heading: ${positioning.headingDeg.toStringAsFixed(1)}° '
+          '(offset ${positioning.headingOffsetDeg.toStringAsFixed(1)}°'
+          '${positioning.hasHeadingCalibration ? '' : ' • belum dikalibrasi'})',
+        ),
+        Text(
+          'Panjang langkah: ${positioning.stepLengthM.toStringAsFixed(2)} m '
+          '(${positioning.hasStepCalibration ? 'terkalibrasi' : 'default 0.65 m'})',
+        ),
+        Text('Posisi: $posText'),
+      ],
+    );
   }
 }
 

@@ -5,6 +5,7 @@ import '../../core/constants/app_tabs.dart';
 import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/building_providers.dart';
+import '../../positioning/positioning_providers.dart';
 import '../../sensors/sensor_providers.dart';
 import '../screens/assistant_screen.dart';
 import '../screens/debug_screen.dart';
@@ -74,6 +75,8 @@ class _AppShellState extends ConsumerState<AppShell>
     final selectedTab = ref.watch(selectedTabProvider);
     // Warm up building.json loading at shell root.
     ref.watch(buildingDataProvider);
+    // Feed shared sensor streams into positioning only when Finder/Debug is active & resumed.
+    ref.watch(positioningSensorBridgeProvider);
 
     return Scaffold(
       extendBody: true,

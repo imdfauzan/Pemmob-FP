@@ -3,11 +3,17 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:navbuilding/core/permissions/permission_service.dart';
+import 'package:navbuilding/data/building_loader.dart';
+import 'package:navbuilding/data/building_providers.dart';
+import 'package:navbuilding/data/models/building_data.dart';
 import 'package:navbuilding/main.dart';
 import 'package:navbuilding/sensors/models/sensor_readings.dart';
 import 'package:navbuilding/sensors/sensor_platform_client.dart';
 import 'package:navbuilding/sensors/sensor_providers.dart';
+import 'package:navbuilding/ui/screens/map_screen.dart';
 import 'package:permission_handler/permission_handler.dart';
+
+import 'support/fake_tile_provider.dart';
 
 class _ConfigurablePermissionGateway extends PermissionGateway {
   _ConfigurablePermissionGateway({
@@ -105,6 +111,12 @@ class _TestSensorClient extends SensorPlatformClient {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late BuildingData buildingData;
+  setUpAll(() async {
+    buildingData = await const BuildingLoader().load();
+  });
+
   test('Sensor models parse maps and detect magnetic disturbance outside 25-65 uT',
       () {
     final normalLow = MagneticFieldReading.fromMap({
@@ -168,6 +180,8 @@ void main() {
             _ConfigurablePermissionGateway(),
           ),
           sensorClientProvider.overrideWithValue(client),
+          buildingDataProvider.overrideWith((ref) => buildingData),
+          mapTileProviderProvider.overrideWithValue(FakeTileProvider()),
         ],
         child: const NavBuildingApp(),
       ),
@@ -275,6 +289,8 @@ void main() {
         overrides: [
           permissionGatewayProvider.overrideWithValue(gateway),
           sensorClientProvider.overrideWithValue(client),
+          buildingDataProvider.overrideWith((ref) => buildingData),
+          mapTileProviderProvider.overrideWithValue(FakeTileProvider()),
         ],
         child: const NavBuildingApp(),
       ),

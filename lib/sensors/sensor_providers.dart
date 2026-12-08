@@ -41,6 +41,20 @@ final debugSensorsActiveProvider = Provider<bool>((ref) {
   return isDebugTab && isResumed;
 });
 
+/// True only when the Finder screen is visible and the app is resumed.
+final finderSensorsActiveProvider = Provider<bool>((ref) {
+  final isFinderTab = ref.watch(selectedTabProvider) == AppTab.finder;
+  final isResumed = ref.watch(isAppResumedProvider);
+  return isFinderTab && isResumed;
+});
+
+/// True when either Finder or Debug needs live positioning sensors and the app is resumed.
+final positioningSensorsActiveProvider = Provider<bool>((ref) {
+  final tab = ref.watch(selectedTabProvider);
+  final isResumed = ref.watch(isAppResumedProvider);
+  return isResumed && (tab == AppTab.debug || tab == AppTab.finder);
+});
+
 /// Accumulated step count observed by the step detector stream.
 class StepCountNotifier extends Notifier<int> {
   @override
