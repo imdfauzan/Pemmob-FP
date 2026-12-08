@@ -25,13 +25,16 @@ class UserPosition {
     double? y,
     int? floor,
     double? referencePressureHpa,
+    bool clearReferencePressure = false,
     String? anchorLabel,
   }) {
     return UserPosition(
       x: x ?? this.x,
       y: y ?? this.y,
       floor: floor ?? this.floor,
-      referencePressureHpa: referencePressureHpa ?? this.referencePressureHpa,
+      referencePressureHpa: clearReferencePressure
+          ? null
+          : (referencePressureHpa ?? this.referencePressureHpa),
       anchorLabel: anchorLabel ?? this.anchorLabel,
     );
   }
@@ -60,6 +63,9 @@ class PositioningState {
     this.hasStepCalibration = false,
     this.latestYawGameDeg,
     this.latestPressureHpa,
+    this.smoothedPressureHpa,
+    this.barometerDeltaHpa,
+    this.floorHoldDuration = Duration.zero,
     this.stepCalibration = const StepCalibrationSession(),
     this.calibrationLoaded = false,
   });
@@ -71,6 +77,9 @@ class PositioningState {
   final bool hasStepCalibration;
   final double? latestYawGameDeg;
   final double? latestPressureHpa;
+  final double? smoothedPressureHpa;
+  final double? barometerDeltaHpa;
+  final Duration floorHoldDuration;
   final StepCalibrationSession stepCalibration;
   final bool calibrationLoaded;
 
@@ -89,6 +98,11 @@ class PositioningState {
     bool? hasStepCalibration,
     double? latestYawGameDeg,
     double? latestPressureHpa,
+    double? smoothedPressureHpa,
+    bool clearSmoothedPressure = false,
+    double? barometerDeltaHpa,
+    bool clearBarometerDelta = false,
+    Duration? floorHoldDuration,
     StepCalibrationSession? stepCalibration,
     bool? calibrationLoaded,
   }) {
@@ -101,6 +115,13 @@ class PositioningState {
       hasStepCalibration: hasStepCalibration ?? this.hasStepCalibration,
       latestYawGameDeg: latestYawGameDeg ?? this.latestYawGameDeg,
       latestPressureHpa: latestPressureHpa ?? this.latestPressureHpa,
+      smoothedPressureHpa: clearSmoothedPressure
+          ? null
+          : (smoothedPressureHpa ?? this.smoothedPressureHpa),
+      barometerDeltaHpa: clearBarometerDelta
+          ? null
+          : (barometerDeltaHpa ?? this.barometerDeltaHpa),
+      floorHoldDuration: floorHoldDuration ?? this.floorHoldDuration,
       stepCalibration: stepCalibration ?? this.stepCalibration,
       calibrationLoaded: calibrationLoaded ?? this.calibrationLoaded,
     );

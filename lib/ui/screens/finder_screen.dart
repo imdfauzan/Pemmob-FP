@@ -12,6 +12,8 @@ import '../../positioning/positioning_math.dart';
 import '../../positioning/positioning_providers.dart';
 import '../../positioning/positioning_state.dart';
 import '../../routing/routing_providers.dart';
+import '../../sensors/models/sensor_readings.dart';
+import '../../sensors/sensor_providers.dart';
 import '../navigation/app_shell.dart';
 
 /// Screen 2: Precision Finding arrow, remaining distance, arrival side, and haptics.
@@ -68,6 +70,7 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
     final positioning = ref.watch(positioningProvider);
     final selection = ref.watch(routeSelectionProvider);
     final guidance = ref.watch(finderGuidanceProvider);
+    final availability = ref.watch(sensorAvailabilityProvider).asData?.value;
 
     _syncAngleAndHaptics(guidance);
 
@@ -93,7 +96,11 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
         }
 
         final isGreen = guidance.isAligned || guidance.hasArrived;
-        final accentColor = isGreen ? _alignedGreen : AppTheme.seedColor;
+        final accentColor = guidance.isWaitingForFloorChange
+            ? const Color(0xFFD97706)
+            : isGreen
+                ? _alignedGreen
+                : AppTheme.seedColor;
 
         return AnimatedContainer(
           duration: const Duration(milliseconds: 280),
@@ -130,6 +137,7 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
                   targetAngleDeg: _unwrappedAngleDeg,
                   accentColor: accentColor,
                   hasArrived: guidance.hasArrived,
+                  isWaitingForFloorChange: guidance.isWaitingForFloorChange,
                   isAligned: guidance.isAligned,
                   doorSide: guidance.doorSide,
                 ),
@@ -137,6 +145,21 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
                 _DistanceAndInstructionCard(
                   guidance: guidance,
                   accentColor: accentColor,
+                  onConfirmFloorChange: guidance.isWaitingForFloorChange
+                      ? () => ref
+                          .read(positioningProvider.notifier)
+                          .applyManualFloorChange(guidance.destination.floor)
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                _FloorAndBarometerCard(
+                  floors: building.floors,
+                  currentFloor: pos.floor,
+                  positioning: positioning,
+                  availability: availability,
+                  onSelectManualFloor: (floor) => ref
+                      .read(positioningProvider.notifier)
+                      .applyManualFloorChange(floor),
                 ),
                 const SizedBox(height: 14),
                 FilledButton.icon(
@@ -347,6 +370,7 @@ class _PrecisionArrowDial extends StatelessWidget {
     required this.targetAngleDeg,
     required this.accentColor,
     required this.hasArrived,
+    required this.isWaitingForFloorChange,
     required this.isAligned,
     required this.doorSide,
   });
@@ -354,6 +378,7 @@ class _PrecisionArrowDial extends StatelessWidget {
   final double targetAngleDeg;
   final Color accentColor;
   final bool hasArrived;
+  final bool isWaitingForFloorChange;
   final bool isAligned;
   final DoorSide? doorSide;
 
@@ -368,8 +393,12 @@ class _PrecisionArrowDial extends StatelessWidget {
           shape: BoxShape.circle,
           color: Colors.white.withValues(alpha: 0.82),
           border: Border.all(
-            color: accentColor.withValues(alpha: isAligned || hasArrived ? 0.9 : 0.4),
-            width: isAligned || hasArrived ? 4 : 2.5,
+            color: accentColor.withValues(
+              alpha: isAligned || hasArrived || isWaitingForFloorChange
+                  ? 0.9
+                  : 0.4,
+            ),
+            width: isAligned || hasArrived || isWaitingForFloorChange ? 4 : 2.5,
           ),
           boxShadow: [
             BoxShadow(
@@ -380,32 +409,38 @@ class _PrecisionArrowDial extends StatelessWidget {
           ],
         ),
         child: Center(
-          child: hasArrived
+          child: isWaitingForFloorChange
               ? Icon(
-                  switch (doorSide) {
-                    DoorSide.left => Icons.turn_left_rounded,
-                    DoorSide.right => Icons.turn_right_rounded,
-                    _ => Icons.check_circle_rounded,
-                  },
-                  size: 112,
+                  Icons.elevator_rounded,
+                  size: 108,
                   color: accentColor,
                 )
-              : TweenAnimationBuilder<double>(
-                  tween: Tween<double>(end: targetAngleDeg),
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  builder: (context, angleDeg, child) {
-                    return Transform.rotate(
-                      angle: angleDeg * math.pi / 180.0,
-                      child: child,
-                    );
-                  },
-                  child: Icon(
-                    Icons.arrow_upward_rounded,
-                    size: 120,
-                    color: accentColor,
-                  ),
-                ),
+              : hasArrived
+                  ? Icon(
+                      switch (doorSide) {
+                        DoorSide.left => Icons.turn_left_rounded,
+                        DoorSide.right => Icons.turn_right_rounded,
+                        _ => Icons.check_circle_rounded,
+                      },
+                      size: 112,
+                      color: accentColor,
+                    )
+                  : TweenAnimationBuilder<double>(
+                      tween: Tween<double>(end: targetAngleDeg),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, angleDeg, child) {
+                        return Transform.rotate(
+                          angle: angleDeg * math.pi / 180.0,
+                          child: child,
+                        );
+                      },
+                      child: Icon(
+                        Icons.arrow_upward_rounded,
+                        size: 120,
+                        color: accentColor,
+                      ),
+                    ),
         ),
       ),
     );
@@ -416,10 +451,12 @@ class _DistanceAndInstructionCard extends StatelessWidget {
   const _DistanceAndInstructionCard({
     required this.guidance,
     required this.accentColor,
+    this.onConfirmFloorChange,
   });
 
   final FinderGuidance guidance;
   final Color accentColor;
+  final VoidCallback? onConfirmFloorChange;
 
   @override
   Widget build(BuildContext context) {
@@ -436,6 +473,11 @@ class _DistanceAndInstructionCard extends StatelessWidget {
         DoorSide.right => 'Pintu berada di sebelah KANAN Anda',
         _ => 'Tujuan berada tepat di DEPAN Anda',
       };
+    } else if (guidance.isWaitingForFloorChange &&
+        guidance.floorChangeInstruction != null) {
+      headline = guidance.floorChangeInstruction!;
+      subtitle =
+          'Menunggu deteksi barometer atau konfirmasi manual pindah lantai.';
     } else if (guidance.floorChangeInstruction != null) {
       headline = guidance.floorChangeInstruction!;
       subtitle = _turnInstruction(guidance.arrowAngleDeg);
@@ -484,6 +526,17 @@ class _DistanceAndInstructionCard extends StatelessWidget {
                       : const Color(0xFF475569),
                 ),
           ),
+          if (onConfirmFloorChange != null) ...[
+            const SizedBox(height: 12),
+            FilledButton.tonalIcon(
+              onPressed: onConfirmFloorChange,
+              icon: const Icon(Icons.layers_rounded),
+              label: Text(
+                'Sudah di Lantai ${guidance.destination.floor}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -501,6 +554,95 @@ class _DistanceAndInstructionCard extends StatelessWidget {
       return 'Belok kanan ${absAngle.round()}°';
     }
     return 'Belok kiri ${absAngle.round()}°';
+  }
+}
+
+class _FloorAndBarometerCard extends StatelessWidget {
+  const _FloorAndBarometerCard({
+    required this.floors,
+    required this.currentFloor,
+    required this.positioning,
+    required this.availability,
+    required this.onSelectManualFloor,
+  });
+
+  final List<int> floors;
+  final int currentFloor;
+  final PositioningState positioning;
+  final SensorAvailability? availability;
+  final ValueChanged<int> onSelectManualFloor;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasBarometer = availability?.pressure;
+    final refPressure = positioning.position?.referencePressureHpa;
+    final delta = positioning.barometerDeltaHpa;
+    final holdSec = positioning.floorHoldDuration.inMilliseconds / 1000.0;
+
+    final String statusText;
+    final Color statusColor;
+    if (hasBarometer == false) {
+      statusText =
+          'Barometer tidak tersedia di perangkat ini — gunakan koreksi lantai manual.';
+      statusColor = Colors.orange.shade800;
+    } else if (refPressure == null) {
+      statusText = 'Barometer menunggu tekanan acuan aktual.';
+      statusColor = const Color(0xFF475569);
+    } else if (delta == null) {
+      statusText =
+          'Barometer aktif • Acuan ${refPressure.toStringAsFixed(2)} hPa';
+      statusColor = const Color(0xFF0F766E);
+    } else {
+      final sign = delta >= 0 ? '+' : '';
+      final holdInfo = holdSec > 0
+          ? ' • tahan ${holdSec.toStringAsFixed(1)}/3.0 dtk'
+          : '';
+      statusText =
+          'Barometer aktif • dp $sign${delta.toStringAsFixed(2)} hPa$holdInfo';
+      statusColor = const Color(0xFF0F766E);
+    }
+
+    return GlassPill(
+      borderRadius: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.layers_rounded, size: 18, color: AppTheme.seedColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Koreksi Lantai Manual',
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+              for (final floor in floors)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ChoiceChip(
+                    label: Text('Lt. $floor'),
+                    selected: floor == currentFloor,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => onSelectManualFloor(floor),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            statusText,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: statusColor,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

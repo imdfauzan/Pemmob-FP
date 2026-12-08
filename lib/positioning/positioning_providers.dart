@@ -6,6 +6,7 @@ import '../routing/astar_router.dart';
 import '../routing/route_result.dart';
 import '../routing/routing_providers.dart';
 import '../sensors/sensor_providers.dart';
+import 'barometer_floor_detector.dart';
 import 'calibration_storage.dart';
 import 'positioning_math.dart';
 import 'positioning_state.dart';
@@ -37,6 +38,8 @@ class StepCalibrationResult {
 /// Manages heading calibration, step-length calibration, anchor positioning,
 /// and dead-reckoning updates.
 class PositioningNotifier extends Notifier<PositioningState> {
+  final BarometerFloorDetector _floorDetector = BarometerFloorDetector();
+
   @override
   PositioningState build() {
     Future.microtask(_loadSavedCalibration);
@@ -64,10 +67,163 @@ class PositioningNotifier extends Notifier<PositioningState> {
     state = state.copyWith(latestYawGameDeg: yawGameDeg);
   }
 
-  /// Updates latest raw pressure from `TYPE_PRESSURE` (used for anchor snapshot).
-  void onPressureReading(double hpa) {
+  /// Updates latest raw pressure from `TYPE_PRESSURE`, runs barometer floor
+  /// detection, and transitions position across paired building connectors when
+  /// a sustained 3-second floor change is confirmed.
+  void onPressureReading(
+    double hpa, {
+    DateTime? timestamp,
+    BuildingData? buildingOverride,
+  }) {
     if (!hpa.isFinite) return;
-    state = state.copyWith(latestPressureHpa: hpa);
+    final sampleTime = timestamp ?? DateTime.now();
+
+    final currentPos = state.position;
+    // If the user anchored before the first pressure sample arrived, capture
+    // the first valid runtime reading as the reference pressure.
+    if (currentPos != null && _floorDetector.referenceHpa == null) {
+      _floorDetector.updateReferenceIfNeeded(hpa);
+      final capturedRef = _floorDetector.referenceHpa;
+      if (capturedRef != null) {
+        state = state.copyWith(
+          position: currentPos.copyWith(referencePressureHpa: capturedRef),
+        );
+      }
+    }
+
+    final update = _floorDetector.addSample(hpa: hpa, timestamp: sampleTime);
+    if (update.ignoredInvalidSample) {
+      return;
+    }
+
+    state = state.copyWith(
+      latestPressureHpa: hpa,
+      smoothedPressureHpa: update.smoothedHpa,
+      barometerDeltaHpa: update.deltaHpa,
+      clearBarometerDelta: update.deltaHpa == null,
+      floorHoldDuration: update.sustainedDuration,
+    );
+
+    if (update.floorChanged && state.position != null) {
+      _transitionPositionToFloor(
+        targetFloor: update.currentFloor,
+        newReferencePressureHpa: update.referenceHpa,
+        buildingOverride: buildingOverride,
+      );
+    }
+  }
+
+  /// Resets the barometer smoothing window & hold timer when the stream pauses
+  /// or the app enters background, preventing un-sampled time from counting.
+  void onBarometerStreamPaused() {
+    _floorDetector.onStreamPaused();
+    if (state.floorHoldDuration != Duration.zero) {
+      state = state.copyWith(floorHoldDuration: Duration.zero);
+    }
+  }
+
+  /// Applies manual floor correction (7 ↔ 9), usable even when barometer hardware
+  /// is absent. Moves position to the paired route/nearest vertical connector and
+  /// refreshes reference pressure from the actual reading if available.
+  void applyManualFloorChange(
+    int targetFloor, {
+    BuildingData? buildingOverride,
+  }) {
+    final pos = state.position;
+    if (pos == null) {
+      ref.read(selectedFloorProvider.notifier).selectFloor(targetFloor);
+      return;
+    }
+
+    final actualPressure = state.smoothedPressureHpa ?? state.latestPressureHpa;
+    _floorDetector.setAnchor(
+      floor: targetFloor,
+      referenceHpa: actualPressure,
+    );
+
+    if (pos.floor == targetFloor) {
+      state = state.copyWith(
+        position: pos.copyWith(
+          referencePressureHpa: actualPressure,
+          clearReferencePressure: actualPressure == null,
+        ),
+        clearBarometerDelta: true,
+        floorHoldDuration: Duration.zero,
+      );
+      ref.read(selectedFloorProvider.notifier).selectFloor(targetFloor);
+      return;
+    }
+
+    _transitionPositionToFloor(
+      targetFloor: targetFloor,
+      newReferencePressureHpa: actualPressure,
+      buildingOverride: buildingOverride,
+    );
+  }
+
+  void _transitionPositionToFloor({
+    required int targetFloor,
+    required double? newReferencePressureHpa,
+    BuildingData? buildingOverride,
+  }) {
+    final pos = state.position;
+    if (pos == null) return;
+
+    final building =
+        buildingOverride ?? ref.read(buildingDataProvider).asData?.value;
+
+    BuildingNode? pairedConnector;
+    if (building != null) {
+      final destId = ref.read(routeSelectionProvider).destinationId;
+      RouteStep? activeTransition;
+      if (destId != null) {
+        final router = buildingOverride != null
+            ? AStarRouter(buildingOverride)
+            : ref.read(aStarRouterProvider);
+        final dest = building.nodeById(destId);
+        if (router != null && dest != null) {
+          final guidance = computeFinderGuidance(
+            building: building,
+            router: router,
+            position: pos,
+            headingDeg: state.headingDeg,
+            destination: dest,
+          );
+          activeTransition = guidance?.activeTransition;
+        }
+      }
+      pairedConnector = findConnectorOnTargetFloor(
+        building: building,
+        currentPosition: pos,
+        targetFloor: targetFloor,
+        activeTransition: activeTransition,
+      );
+    }
+
+    final corridor = building?.building.corridor ??
+        const CorridorBounds(xMin: 0.0, xMax: 49.6, yMin: -2.8, yMax: 2.8);
+    final rawX = pairedConnector?.x ?? pos.x;
+    final matched = PositioningMath.mapMatch(
+      x: rawX,
+      y: 0.0,
+      corridor: corridor,
+    );
+
+    state = state.copyWith(
+      position: UserPosition(
+        x: matched.x,
+        y: matched.y,
+        floor: targetFloor,
+        referencePressureHpa: newReferencePressureHpa,
+        anchorLabel: pairedConnector?.name ??
+            pairedConnector?.id ??
+            'Lantai $targetFloor',
+      ),
+      clearBarometerDelta: newReferencePressureHpa == null,
+      floorHoldDuration: Duration.zero,
+    );
+
+    ref.read(selectedFloorProvider.notifier).selectFloor(targetFloor);
   }
 
   /// Calibrates heading assuming the phone is flat and pointing toward Tangga 1 (+X, 90°).
@@ -174,20 +330,29 @@ class PositioningNotifier extends Notifier<PositioningState> {
       y: y,
       corridor: corridor,
     );
+    final refPressure = state.smoothedPressureHpa ?? state.latestPressureHpa;
+    _floorDetector.setAnchor(floor: floor, referenceHpa: refPressure);
     state = state.copyWith(
       position: UserPosition(
         x: matched.x,
         y: matched.y,
         floor: floor,
-        referencePressureHpa: state.latestPressureHpa,
+        referencePressureHpa: refPressure,
         anchorLabel: label,
       ),
+      clearBarometerDelta: true,
+      floorHoldDuration: Duration.zero,
     );
   }
 
   /// Clears the current user position.
   void clearPosition() {
-    state = state.copyWith(clearPosition: true);
+    _floorDetector.onStreamPaused();
+    state = state.copyWith(
+      clearPosition: true,
+      clearBarometerDelta: true,
+      floorHoldDuration: Duration.zero,
+    );
   }
 
   /// Advances user position by one dead-reckoning step along current [headingDeg].
@@ -230,7 +395,24 @@ final positioningProvider =
 /// ensuring zero duplicate hardware listeners and zero double step counting.
 final positioningSensorBridgeProvider = Provider.autoDispose<void>((ref) {
   final active = ref.watch(positioningSensorsActiveProvider);
-  if (!active) return;
+  final notifier = ref.read(positioningProvider.notifier);
+
+  void pauseBarometerSafely() {
+    Future.microtask(() {
+      try {
+        notifier.onBarometerStreamPaused();
+      } catch (_) {
+        // Ignore if ProviderContainer has already been disposed.
+      }
+    });
+  }
+
+  if (!active) {
+    pauseBarometerSafely();
+    return;
+  }
+
+  ref.onDispose(pauseBarometerSafely);
 
   ref.listen<AsyncValue<dynamic>>(gameRotationStreamProvider, (_, next) {
     next.whenData((reading) {
@@ -240,7 +422,13 @@ final positioningSensorBridgeProvider = Provider.autoDispose<void>((ref) {
 
   ref.listen<AsyncValue<dynamic>>(pressureStreamProvider, (_, next) {
     next.whenData((reading) {
-      ref.read(positioningProvider.notifier).onPressureReading(reading.hpa);
+      final int tsNs = reading.timestampNs as int;
+      final timestamp = tsNs > 0
+          ? DateTime.fromMicrosecondsSinceEpoch(tsNs ~/ 1000, isUtc: true)
+          : DateTime.now();
+      ref
+          .read(positioningProvider.notifier)
+          .onPressureReading(reading.hpa, timestamp: timestamp);
     });
   });
 
@@ -267,6 +455,8 @@ class FinderGuidance {
     required this.isAligned,
     required this.hasArrived,
     required this.needsFloorChange,
+    this.isWaitingForFloorChange = false,
+    this.activeTransition,
     this.floorChangeInstruction,
     this.doorSide,
   });
@@ -292,6 +482,14 @@ class FinderGuidance {
 
   /// True when user must take lift/stairs to reach destination floor.
   final bool needsFloorChange;
+
+  /// True when user has reached the lift/stairs connector and is waiting for
+  /// barometer detection or manual floor confirmation.
+  final bool isWaitingForFloorChange;
+
+  /// The lift/stairs transition step for the cross-floor route, if any.
+  final RouteStep? activeTransition;
+
   final String? floorChangeInstruction;
   final DoorSide? doorSide;
 }
@@ -398,9 +596,12 @@ FinderGuidance? computeFinderGuidance({
   // Floor transition guidance when destination is on another floor.
   final transitions = route.floorTransitions;
   final needsFloorChange = !sameFloor && transitions.isNotEmpty;
+  RouteStep? activeTransition;
+  var isWaitingForFloorChange = false;
   String? floorChangeInstruction;
   if (needsFloorChange) {
     final transition = transitions.first;
+    activeTransition = transition;
     final viaName = transition.from.name ?? transition.from.id;
     final verb = destination.floor > position.floor ? 'Naik' : 'Turun';
     final distToPortal = PositioningMath.distance2D(
@@ -411,10 +612,11 @@ FinderGuidance? computeFinderGuidance({
     );
     if (distToPortal <= PositioningMath.arrivalCorridorDistanceM ||
         remainingCorridorDist <= PositioningMath.arrivalCorridorDistanceM) {
-      floorChangeInstruction = '$verb $viaName ke Lantai ${destination.floor}';
+      isWaitingForFloorChange = true;
+      floorChangeInstruction = '$verb $viaName ke lantai ${destination.floor}';
     } else {
       floorChangeInstruction =
-          'Menuju $viaName untuk ke Lantai ${destination.floor}';
+          'Menuju $viaName untuk ke lantai ${destination.floor}';
     }
   }
 
@@ -447,9 +649,61 @@ FinderGuidance? computeFinderGuidance({
     isAligned: isAligned,
     hasArrived: hasArrived,
     needsFloorChange: needsFloorChange,
+    isWaitingForFloorChange: isWaitingForFloorChange,
+    activeTransition: activeTransition,
     floorChangeInstruction: floorChangeInstruction,
     doorSide: doorSide,
   );
+}
+
+/// Finds the matching lift or stairs connector node on [targetFloor] from
+/// `building.json` graph edges. Uses [activeTransition] first when available,
+/// otherwise selects the vertical connector closest to [currentPosition].
+BuildingNode? findConnectorOnTargetFloor({
+  required BuildingData building,
+  required UserPosition currentPosition,
+  required int targetFloor,
+  RouteStep? activeTransition,
+}) {
+  if (activeTransition != null &&
+      activeTransition.from.floor == currentPosition.floor &&
+      activeTransition.to.floor == targetFloor) {
+    return activeTransition.to;
+  }
+
+  BuildingNode? bestTarget;
+  var bestDist = double.infinity;
+  for (final edge in building.edges) {
+    if (edge.kind != EdgeKind.lift && edge.kind != EdgeKind.stairs) {
+      continue;
+    }
+    final from = building.nodeById(edge.from);
+    final to = building.nodeById(edge.to);
+    if (from == null || to == null) continue;
+
+    BuildingNode? currentEnd;
+    BuildingNode? targetEnd;
+    if (from.floor == currentPosition.floor && to.floor == targetFloor) {
+      currentEnd = from;
+      targetEnd = to;
+    } else if (to.floor == currentPosition.floor && from.floor == targetFloor) {
+      currentEnd = to;
+      targetEnd = from;
+    }
+    if (currentEnd == null || targetEnd == null) continue;
+
+    final d = PositioningMath.distance2D(
+      currentPosition.x,
+      currentPosition.y,
+      currentEnd.x,
+      currentEnd.y,
+    );
+    if (d < bestDist) {
+      bestDist = d;
+      bestTarget = targetEnd;
+    }
+  }
+  return bestTarget;
 }
 
 BuildingNode? _findNearestCorridorNode(

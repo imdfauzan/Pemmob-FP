@@ -331,6 +331,11 @@ class _PositionSummaryText extends StatelessWidget {
           '(${positioning.hasStepCalibration ? 'terkalibrasi' : 'default 0.65 m'})',
         ),
         Text('Posisi: $posText'),
+        Text(
+          'Barometer acuan: '
+          '${pos?.referencePressureHpa != null ? '${pos!.referencePressureHpa!.toStringAsFixed(2)} hPa' : 'belum ada'}'
+          '${positioning.barometerDeltaHpa != null ? ' • dp ${positioning.barometerDeltaHpa! >= 0 ? '+' : ''}${positioning.barometerDeltaHpa!.toStringAsFixed(2)} hPa' : ''}',
+        ),
       ],
     );
   }
