@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/building_providers.dart';
+import '../../positioning/onboarding_storage.dart';
 import '../../positioning/positioning_providers.dart';
 import '../../positioning/positioning_state.dart';
 import '../../sensors/models/sensor_readings.dart';
@@ -267,6 +268,12 @@ class _CalibrationAndSimulationCard extends ConsumerWidget {
                 ),
               ],
             ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => ref.read(onboardingProvider.notifier).reopen(),
+            icon: const Icon(Icons.menu_book_rounded),
+            label: const Text('Buka Panduan Kalibrasi'),
+          ),
           if (kDebugMode) ...[
             const Divider(height: 20),
             Text(

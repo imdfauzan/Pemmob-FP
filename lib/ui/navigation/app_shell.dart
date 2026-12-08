@@ -2,9 +2,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants/app_tabs.dart';
+import '../../core/device/screen_wake_service.dart';
 import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/building_providers.dart';
+import '../../positioning/onboarding_storage.dart';
 import '../../positioning/positioning_providers.dart';
 import '../../scan/scan_providers.dart';
 import '../../sensors/sensor_providers.dart';
@@ -13,6 +15,7 @@ import '../screens/debug_screen.dart';
 import '../screens/finder_screen.dart';
 import '../screens/map_screen.dart';
 import '../screens/scan_screen.dart';
+import '../widgets/calibration_onboarding_sheet.dart';
 
 /// Holds the active bottom navigation tab index.
 class SelectedTabNotifier extends Notifier<AppTab> {
@@ -74,57 +77,67 @@ class _AppShellState extends ConsumerState<AppShell>
   @override
   Widget build(BuildContext context) {
     final selectedTab = ref.watch(selectedTabProvider);
+    final onboarding = ref.watch(onboardingProvider);
+    final brightness = Theme.of(context).brightness;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+
     // Warm up building.json loading at shell root.
     ref.watch(buildingDataProvider);
     // Feed shared sensor streams into positioning only when Finder/Debug is active & resumed.
     ref.watch(positioningSensorBridgeProvider);
     // Watch accelerometer posture switching between Finder and Finder-opened Scan.
     ref.watch(orientationNavigationBridgeProvider);
+    // Keep screen awake strictly during active foreground navigation.
+    ref.watch(screenWakeBridgeProvider);
 
     return Scaffold(
       extendBody: true,
-      body: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              AppTheme.backgroundTop,
-              AppTheme.backgroundBottom,
-            ],
+      body: Stack(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: AppTheme.backgroundGradientColors(brightness),
+              ),
+            ),
+            child: IndexedStack(
+              index: selectedTab.index,
+              children: _screens,
+            ),
           ),
-        ),
-        child: IndexedStack(
-          index: selectedTab.index,
-          children: _screens,
-        ),
+          if (onboarding.shouldShow) const CalibrationOnboardingOverlay(),
+        ],
       ),
-      bottomNavigationBar: SafeArea(
-        minimum: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-        child: GlassPill(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              for (final tab in AppTab.values)
-                Expanded(
-                  child: _PillNavItem(
-                    tab: tab,
-                    selected: tab == selectedTab,
-                    onTap: () {
-                      if (tab == AppTab.scan) {
-                        ref
-                            .read(scanLaunchSourceProvider.notifier)
-                            .setSource(ScanLaunchSource.manualTab);
-                      }
-                      ref.read(selectedTabProvider.notifier).select(tab);
-                    },
-                  ),
+      bottomNavigationBar: (keyboardOpen || onboarding.shouldShow)
+          ? null
+          : SafeArea(
+              minimum: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: GlassPill(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    for (final tab in AppTab.values)
+                      Expanded(
+                        child: _PillNavItem(
+                          tab: tab,
+                          selected: tab == selectedTab,
+                          onTap: () {
+                            if (tab == AppTab.scan) {
+                              ref
+                                  .read(scanLaunchSourceProvider.notifier)
+                                  .setSource(ScanLaunchSource.manualTab);
+                            }
+                            ref.read(selectedTabProvider.notifier).select(tab);
+                          },
+                        ),
+                      ),
+                  ],
                 ),
-            ],
-          ),
-        ),
-      ),
+              ),
+            ),
     );
   }
 }

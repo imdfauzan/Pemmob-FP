@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants/app_tabs.dart';
+import '../../core/permissions/permission_service.dart';
 import '../../core/theme/app_theme.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../../data/building_providers.dart';
 import '../../positioning/positioning_math.dart';
 import '../../positioning/positioning_providers.dart';
@@ -72,6 +74,8 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
     final selection = ref.watch(routeSelectionProvider);
     final guidance = ref.watch(finderGuidanceProvider);
     final availability = ref.watch(sensorAvailabilityProvider).asData?.value;
+    final permissions = ref.watch(permissionsProvider);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     _syncAngleAndHaptics(guidance);
 
@@ -116,14 +120,12 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: isGreen
-                  ? [
-                      const Color(0xFFE7F9EE),
-                      const Color(0xFFD2F4DF),
-                    ]
-                  : [
-                      AppTheme.backgroundTop,
-                      AppTheme.backgroundBottom,
-                    ],
+                  ? (isDark
+                      ? const [Color(0xFF0A2618), Color(0xFF0E3522)]
+                      : const [Color(0xFFE7F9EE), Color(0xFFD2F4DF)])
+                  : AppTheme.backgroundGradientColors(
+                      Theme.of(context).brightness,
+                    ),
             ),
           ),
           child: SafeArea(
@@ -139,7 +141,19 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
                       .read(selectedTabProvider.notifier)
                       .select(AppTab.debug),
                 ),
-                const SizedBox(height: 18),
+                _SensorLimitationNotices(
+                  availability: availability,
+                  permissions: permissions,
+                  onRequestActivityPermission: () {
+                    final notifier = ref.read(permissionsProvider.notifier);
+                    if (permissions.activityRecognition.isPermanentlyDenied) {
+                      notifier.openSettings();
+                    } else {
+                      notifier.requestAll();
+                    }
+                  },
+                ),
+                const SizedBox(height: 16),
                 _PrecisionArrowDial(
                   targetAngleDeg: _unwrappedAngleDeg,
                   accentColor: accentColor,
@@ -445,7 +459,9 @@ class _PrecisionArrowDial extends StatelessWidget {
         height: 230,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: Colors.white.withValues(alpha: 0.82),
+          color: Theme.of(context).brightness == Brightness.dark
+              ? const Color(0xFF1E293B).withValues(alpha: 0.85)
+              : Colors.white.withValues(alpha: 0.85),
           border: Border.all(
             color: accentColor.withValues(
               alpha: isAligned || hasArrived || isWaitingForFloorChange
@@ -565,7 +581,7 @@ class _DistanceAndInstructionCard extends StatelessWidget {
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w700,
-                  color: const Color(0xFF0F172A),
+                  color: Theme.of(context).colorScheme.onSurface,
                 ),
           ),
           const SizedBox(height: 4),
@@ -577,7 +593,7 @@ class _DistanceAndInstructionCard extends StatelessWidget {
                       guidance.hasArrived ? FontWeight.w700 : FontWeight.w500,
                   color: guidance.hasArrived
                       ? accentColor
-                      : const Color(0xFF475569),
+                      : Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
           if (onConfirmFloorChange != null) ...[
@@ -724,7 +740,7 @@ class _FinderDebugSimBar extends StatelessWidget {
             '• Sudut ${guidance.arrowAngleDeg.toStringAsFixed(1)}° '
             '• Koridor ${guidance.remainingCorridorDistanceM.toStringAsFixed(1)} m',
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: const Color(0xFF475569),
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
           const SizedBox(height: 8),
@@ -746,6 +762,92 @@ class _FinderDebugSimBar extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SensorLimitationNotices extends StatelessWidget {
+  const _SensorLimitationNotices({
+    required this.availability,
+    required this.permissions,
+    required this.onRequestActivityPermission,
+  });
+
+  final SensorAvailability? availability;
+  final AppPermissionsState permissions;
+  final VoidCallback onRequestActivityPermission;
+
+  @override
+  Widget build(BuildContext context) {
+    final notices = <String>[];
+    final missingActivityPerm = !permissions.activityRecognition.isGranted;
+
+    if (availability?.stepDetector == false) {
+      notices.add(
+        'Step detector tidak tersedia — posisi tidak otomatis maju saat berjalan; gunakan Scan/Peta untuk pembaruan posisi.',
+      );
+    } else if (missingActivityPerm) {
+      notices.add(
+        'Izin ACTIVITY_RECOGNITION belum aktif — langkah tidak dihitung otomatis.',
+      );
+    }
+
+    if (availability?.gameRotationVector == false) {
+      notices.add(
+        'Sensor arah (Game Rotation Vector) tidak tersedia — panah tidak mengikuti putaran HP secara otomatis.',
+      );
+    }
+
+    if (notices.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: GlassPill(
+        borderRadius: 20,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final msg in notices)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: Colors.orange.shade800,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        msg,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (missingActivityPerm && availability?.stepDetector != false)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: onRequestActivityPermission,
+                  child: Text(
+                    permissions.activityRecognition.isPermanentlyDenied
+                        ? 'Buka Pengaturan'
+                        : 'Izinkan Langkah',
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

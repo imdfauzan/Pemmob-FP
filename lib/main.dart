@@ -22,6 +22,8 @@ class NavBuildingApp extends StatelessWidget {
       title: 'NavBuilding',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: ThemeMode.system,
       home: const AppShell(),
     );
   }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import 'assistant_models.dart';
+import 'gemini_config.dart';
 import 'navigation_tool_executor.dart';
 
 /// Categories of Gemini REST failures for clear UI reporting & offline fallback.
@@ -78,8 +79,8 @@ class GeminiRestClient {
     this.maxToolRounds = defaultMaxToolRounds,
   }) : _httpClient = httpClient ?? http.Client();
 
-  /// Required Gemini model constant per PRD Section 10.
-  static const String modelName = 'gemini-3.8-flash';
+  /// Active Gemini model constant from centralized [GeminiConfig].
+  static const String modelName = GeminiConfig.defaultModelName;
 
   static Uri get endpointUri => Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent',
@@ -234,8 +235,7 @@ class GeminiRestClient {
     } on TimeoutException {
       throw const GeminiApiException(
         kind: GeminiErrorKind.timeout,
-        userMessage:
-            'Permintaan ke Gemini melewati batas waktu 20 detik. Menggunakan pencarian lokal.',
+        userMessage: 'Gemini sementara tidak tersedia. Pencarian lokal aktif.',
       );
     } on SocketException {
       throw const GeminiApiException(
@@ -315,8 +315,7 @@ class GeminiRestClient {
       return GeminiApiException(
         kind: GeminiErrorKind.serverError,
         statusCode: statusCode,
-        userMessage:
-            'Server Gemini sedang bermasalah (HTTP $statusCode). Menggunakan pencarian lokal.',
+        userMessage: 'Gemini sementara tidak tersedia. Pencarian lokal aktif.',
       );
     }
     return GeminiApiException(

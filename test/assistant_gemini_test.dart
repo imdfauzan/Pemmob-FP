@@ -6,7 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:navbuilding/ai/assistant_models.dart';
 import 'package:navbuilding/ai/assistant_providers.dart';
+import 'package:navbuilding/ai/gemini_config.dart';
 import 'package:navbuilding/ai/gemini_rest_client.dart';
 import 'package:navbuilding/ai/navigation_tool_executor.dart';
 import 'package:navbuilding/ai/offline_navigation_fallback.dart';
@@ -117,6 +119,27 @@ void main() {
   setUpAll(() async {
     building = await const BuildingLoader().load();
     router = AStarRouter(building);
+  });
+
+  group('GeminiConfig key priority', () {
+    test('prefers --dart-define/env override over shared demo default key', () {
+      expect(
+        GeminiConfig.resolveApiKey(
+          envOverride: 'PERSONAL_KEY',
+          defaultKey: 'DEMO_DEFAULT',
+        ),
+        'PERSONAL_KEY',
+      );
+      expect(
+        GeminiConfig.resolveApiKey(
+          envOverride: '   ',
+          defaultKey: 'DEMO_DEFAULT',
+        ),
+        'DEMO_DEFAULT',
+      );
+      expect(GeminiConfig.effectiveApiKey.isNotEmpty, isTrue);
+      expect(GeminiRestClient.modelName, 'gemini-3.5-flash-lite');
+    });
   });
 
   group('GeminiRestClient protocol, thoughtSignature, auth, multi-call, limits & errors',
@@ -546,6 +569,168 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('antar aku ke lab 904'), findsOneWidget);
       expect(find.text('Mulai rute'), findsOneWidget);
+    });
+
+    testWidgets(
+        'HTTP 503 stops loading, shows fallback notice, builds Mulai rute card as Pencarian Lokal without duplicate history/calls',
+        (WidgetTester tester) async {
+      var httpCallCount = 0;
+      final mock503Client = MockClient((_) async {
+        httpCallCount++;
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 503,
+              'message':
+                  'This model is currently experiencing high demand. Spikes in demand are usually temporary.',
+              'status': 'UNAVAILABLE',
+            },
+          }),
+          503,
+        );
+      });
+
+      late ProviderContainer container;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            buildingDataProvider.overrideWith((ref) => building),
+            calibrationStorageProvider
+                .overrideWithValue(const _NoopCalibrationStorage()),
+            permissionGatewayProvider
+                .overrideWithValue(const _FakePermissionGateway()),
+            sensorClientProvider.overrideWithValue(const _FakeSensorClient()),
+            mapTileProviderProvider.overrideWithValue(FakeTileProvider()),
+            scanHardwareAdapterProvider
+                .overrideWithValue(const _FakeScanAdapter()),
+            geminiApiKeyProvider.overrideWithValue('DEMO_KEY_FOR_MOCK'),
+            assistantHttpClientProvider.overrideWithValue(mock503Client),
+          ],
+          child: Builder(
+            builder: (context) {
+              container = ProviderScope.containerOf(context);
+              return const NavBuildingApp();
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Known position at Kelas 701 (Lt. 7, x=11.2, y=0).
+      container.read(positioningProvider.notifier).setPositionAnchor(
+            x: 11.2,
+            y: 0.0,
+            floor: 7,
+            corridor: building.building.corridor,
+            label: 'Kelas 701',
+          );
+
+      await tester.tap(find.text('Asisten'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'antar ke 904');
+      await tester.tap(find.byTooltip('Kirim'));
+      await tester.pumpAndSettle();
+
+      // 1. Loading stopped & single HTTP attempt (no retry storm).
+      expect(container.read(assistantChatProvider).isLoading, isFalse);
+      expect(find.text('Memproses permintaan...'), findsNothing);
+      expect(httpCallCount, 1);
+
+      // 2. Exact UI notice shown.
+      expect(
+        find.text('Gemini sementara tidak tersedia. Pencarian lokal aktif.'),
+        findsOneWidget,
+      );
+
+      // 3. Mulai rute card generated from A* for Lab 904.
+      expect(find.text('Lab 904'), findsOneWidget);
+      expect(find.textContaining('Jalan 44.4 m • Lewat Lift 1'), findsOneWidget);
+      expect(find.text('Mulai rute'), findsOneWidget);
+
+      // 4. Labeled Pencarian Lokal, NOT Gemini.
+      expect(find.text('Pencarian Lokal'), findsWidgets);
+      expect(find.text('Gemini'), findsNothing);
+
+      // 5. No duplicated history or route activation before tapping card.
+      final messages = container.read(assistantChatProvider).messages;
+      expect(messages.length, 3); // welcome + 1 user + 1 offline fallback
+      expect(messages.last.source, AssistantSource.offlineFallback);
+      expect(container.read(routeSelectionProvider).destinationId, isNull);
+    });
+
+    testWidgets(
+        'timeout with unknown position stops loading, shows fallback notice & set-position guidance as Pencarian Lokal',
+        (WidgetTester tester) async {
+      var httpCallCount = 0;
+      final timeoutClient = MockClient((_) async {
+        httpCallCount++;
+        throw TimeoutException('Request timed out');
+      });
+
+      late ProviderContainer container;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            buildingDataProvider.overrideWith((ref) => building),
+            calibrationStorageProvider
+                .overrideWithValue(const _NoopCalibrationStorage()),
+            permissionGatewayProvider
+                .overrideWithValue(const _FakePermissionGateway()),
+            sensorClientProvider.overrideWithValue(const _FakeSensorClient()),
+            mapTileProviderProvider.overrideWithValue(FakeTileProvider()),
+            scanHardwareAdapterProvider
+                .overrideWithValue(const _FakeScanAdapter()),
+            geminiApiKeyProvider.overrideWithValue('DEMO_KEY_FOR_MOCK'),
+            assistantHttpClientProvider.overrideWithValue(timeoutClient),
+          ],
+          child: Builder(
+            builder: (context) {
+              container = ProviderScope.containerOf(context);
+              return const NavBuildingApp();
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Position intentionally NOT set (unknown).
+      expect(container.read(positioningProvider).position, isNull);
+
+      await tester.tap(find.text('Asisten'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'antar ke 904');
+      await tester.tap(find.byTooltip('Kirim'));
+      await tester.pumpAndSettle();
+
+      // Loading stopped, single attempt, exact notice shown.
+      expect(container.read(assistantChatProvider).isLoading, isFalse);
+      expect(find.text('Memproses permintaan...'), findsNothing);
+      expect(httpCallCount, 1);
+      expect(
+        find.text('Gemini sementara tidak tersedia. Pencarian lokal aktif.'),
+        findsOneWidget,
+      );
+
+      // Shows set-position guidance without inventing distance, labeled Pencarian Lokal.
+      expect(find.textContaining('Set posisi dulu'), findsWidgets);
+      expect(find.text('Pencarian Lokal'), findsWidgets);
+      expect(find.text('Gemini'), findsNothing);
+
+      // Tapping Mulai rute without position keeps user out of Finder and prompts to set position.
+      await tester.tap(find.text('Mulai rute'));
+      await tester.pumpAndSettle();
+      expect(container.read(selectedTabProvider), AppTab.assistant);
+      expect(
+        find.text(
+          'Posisi belum diketahui. Atur posisi dulu lewat Peta atau Scan.',
+        ),
+        findsOneWidget,
+      );
+
+      // No duplicated messages.
+      expect(container.read(assistantChatProvider).messages.length, 3);
     });
   });
 }

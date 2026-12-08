@@ -306,7 +306,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                       fontWeight: FontWeight.w700,
                       color: _isSettingPosition
                           ? const Color(0xFFDC2626)
-                          : const Color(0xFF0F172A),
+                          : Theme.of(context).colorScheme.onSurface,
                     ),
                   ),
                 ),
@@ -373,6 +373,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     required bool isOrigin,
     required bool isDestination,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final color = isOrigin
         ? const Color(0xFF16A34A)
         : isDestination
@@ -380,65 +381,91 @@ class _MapScreenState extends ConsumerState<MapScreen> {
         : _colorForNodeType(node.type);
 
     final label = _shortLabel(node);
+    final isNorthSide = node.y > 0;
+    final isSouthSide = node.y < 0;
+
+    // Visually stagger closely spaced adjacent doors (701 & 702 are 0.8 m apart)
+    // WITHOUT shifting their geographic LatLng coordinates.
+    final horizontalShift = switch (node.id) {
+      'L7_701' => -18.0,
+      'L7_702' => 18.0,
+      _ => 0.0,
+    };
+
+    final dot = Container(
+      width: (isOrigin || isDestination) ? 12 : 9,
+      height: (isOrigin || isDestination) ? 12 : 9,
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white, width: 1.8),
+      ),
+    );
+
+    final labelPill = Transform.translate(
+      offset: Offset(horizontalShift, 0),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: isDark
+              ? const Color(0xFF0F172A).withValues(alpha: 0.92)
+              : Colors.white.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: color,
+            width: (isOrigin || isDestination) ? 2 : 1.2,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.14),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(_iconForNodeType(node.type), size: 12, color: color),
+            const SizedBox(width: 3),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
 
     return Marker(
       point: point,
-      width: 96,
-      height: 52,
-      alignment: Alignment.center,
+      width: 112,
+      height: 56,
+      alignment: isNorthSide
+          ? Alignment.bottomCenter
+          : isSouthSide
+              ? Alignment.topCenter
+              : Alignment.center,
       child: GestureDetector(
         onTap: () => _showNodeActionSheet(context, node, corridor),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.94),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: color,
-                  width: (isOrigin || isDestination) ? 2 : 1.2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.14),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_iconForNodeType(node.type), size: 12, color: color),
-                  const SizedBox(width: 3),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 2),
-            Container(
-              width: (isOrigin || isDestination) ? 12 : 9,
-              height: (isOrigin || isDestination) ? 12 : 9,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 1.8),
-              ),
-            ),
-          ],
+          mainAxisAlignment: isNorthSide
+              ? MainAxisAlignment.end
+              : isSouthSide
+                  ? MainAxisAlignment.start
+                  : MainAxisAlignment.center,
+          children: isSouthSide
+              ? [dot, const SizedBox(height: 3), labelPill]
+              : [labelPill, const SizedBox(height: 3), dot],
         ),
       ),
     );
@@ -744,7 +771,9 @@ class _FloorChip extends StatelessWidget {
         child: Text(
           'Lt. $floor',
           style: Theme.of(context).textTheme.labelMedium?.copyWith(
-            color: selected ? Colors.white : const Color(0xFF334155),
+            color: selected
+                ? Colors.white
+                : Theme.of(context).colorScheme.onSurfaceVariant,
             fontWeight: FontWeight.w700,
           ),
         ),
@@ -857,7 +886,7 @@ class _RoutePickerCard extends StatelessWidget {
                     _routeSummaryText(activeRoute!),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: const Color(0xFF0F172A),
+                      color: Theme.of(context).colorScheme.onSurface,
                     ),
                   ),
                 ),
@@ -919,6 +948,8 @@ class _SelectorButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
@@ -926,9 +957,11 @@ class _SelectorButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(14),
-          color: Colors.white.withValues(alpha: 0.72),
+          color: isDark
+              ? scheme.surfaceContainerHighest.withValues(alpha: 0.72)
+              : Colors.white.withValues(alpha: 0.72),
           border: Border.all(
-            color: const Color(0xFFCBD5E1).withValues(alpha: 0.8),
+            color: scheme.outlineVariant.withValues(alpha: 0.8),
           ),
         ),
         child: Row(
@@ -942,16 +975,16 @@ class _SelectorButton extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: isPlaceholder
-                      ? const Color(0xFF64748B)
-                      : const Color(0xFF0F172A),
+                      ? scheme.onSurfaceVariant
+                      : scheme.onSurface,
                   fontWeight: isPlaceholder ? FontWeight.w500 : FontWeight.w600,
                 ),
               ),
             ),
-            const Icon(
+            Icon(
               Icons.keyboard_arrow_down_rounded,
               size: 18,
-              color: Color(0xFF64748B),
+              color: scheme.onSurfaceVariant,
             ),
           ],
         ),

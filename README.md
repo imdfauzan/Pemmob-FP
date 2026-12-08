@@ -1,17 +1,30 @@
-# navbuilding
+# NavBuilding
 
-A new Flutter project.
+Aplikasi Android (Flutter) untuk navigasi dalam gedung **Tower 2 ITS** (Lantai 7 dan Lantai 9) tanpa GPS dan tanpa beacon, menggunakan dead reckoning (step detector + Game Rotation Vector), deteksi lantai barometer + koreksi manual, scan papan ruangan lokal (ML Kit OCR), rute A*, dan asisten chat Gemini.
 
-## Getting Started
+## Menjalankan Aplikasi
 
-This project is a starting point for a Flutter application.
+```bash
+flutter pub get
+flutter run
+```
 
-A few resources to get you started if this is your first Flutter project:
+Build APK release demo:
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+flutter build apk --release
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Konfigurasi Gemini API Key & Model
+
+- **Model Default:** `gemini-3.5-flash-lite` (dikonfigurasi terpusat di `lib/ai/gemini_config.dart`, mendukung `generateContent`, function calling, `id`, dan `thoughtSignature`).
+- **Key Demo Bersama (Default):** Aplikasi menyertakan **key demo bersama (publik)** sebagai nilai default pada `lib/ai/gemini_config.dart` agar siapa pun yang meng-clone repository atau memasang APK demo dapat langsung mencoba asisten Gemini tanpa menyiapkan `env.json`.
+- **Batasan Keamanan & Kuota:** Key default tersebut adalah key demo publik yang **memakai kuota bersama** dan **dapat dicabut sewaktu-waktu**. Key yang berada di repository publik maupun di dalam APK **tidak tersembunyi** oleh R8 atau obfuscation — jangan pernah menaruh key produksi/pribadi secara langsung di kode sumber.
+- **Override dengan Key Pribadi (Prioritas Utama):** Untuk memakai key pribadi tanpa mengubah kode, salin `env.example.json` menjadi `env.json` (file `env.json` sudah masuk `.gitignore`), isi `GEMINI_API_KEY`, lalu jalankan atau build dengan:
+
+```bash
+flutter run --dart-define-from-file=env.json
+flutter build apk --release --dart-define-from-file=env.json
+```
+
+Jika koneksi internet putus atau API Gemini tidak dapat dijangkau, asisten secara otomatis tetap menyediakan **mode pencarian lokal** berbasis `assets/building.json` dan A*.

@@ -67,6 +67,7 @@ class AssistantChatState {
   AssistantChatState({
     List<AssistantMessage> messages = const [],
     List<Map<String, dynamic>> geminiHistory = const [],
+    this.historyModelName,
     this.isLoading = false,
     this.lastError,
     this.navigationEpoch = 0,
@@ -79,6 +80,10 @@ class AssistantChatState {
   /// original `parts` ordering and `thoughtSignature` fields verbatim.
   final List<Map<String, dynamic>> geminiHistory;
 
+  /// Model name that produced [geminiHistory], so switching models resets
+  /// protocol history without discarding visible UI messages.
+  final String? historyModelName;
+
   final bool isLoading;
   final String? lastError;
 
@@ -89,6 +94,7 @@ class AssistantChatState {
   AssistantChatState copyWith({
     List<AssistantMessage>? messages,
     List<Map<String, dynamic>>? geminiHistory,
+    String? historyModelName,
     bool? isLoading,
     String? lastError,
     bool clearError = false,
@@ -97,6 +103,7 @@ class AssistantChatState {
     return AssistantChatState(
       messages: messages ?? this.messages,
       geminiHistory: geminiHistory ?? this.geminiHistory,
+      historyModelName: historyModelName ?? this.historyModelName,
       isLoading: isLoading ?? this.isLoading,
       lastError: clearError ? null : (lastError ?? this.lastError),
       navigationEpoch: navigationEpoch ?? this.navigationEpoch,

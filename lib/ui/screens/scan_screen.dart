@@ -765,12 +765,15 @@ class _OcrResultConfirmationCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(14),
                     color: selectedCandidate?.id == candidate.id
-                        ? AppTheme.seedColor.withValues(alpha: 0.14)
-                        : Colors.white.withValues(alpha: 0.72),
+                        ? AppTheme.seedColor.withValues(alpha: 0.16)
+                        : Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest
+                            .withValues(alpha: 0.65),
                     border: Border.all(
                       color: selectedCandidate?.id == candidate.id
                           ? AppTheme.seedColor
-                          : const Color(0xFFCBD5E1),
+                          : Theme.of(context).colorScheme.outlineVariant,
                       width: selectedCandidate?.id == candidate.id ? 1.8 : 1,
                     ),
                   ),

@@ -7,14 +7,15 @@ import '../positioning/positioning_providers.dart';
 import '../routing/routing_providers.dart';
 import '../ui/navigation/app_shell.dart';
 import 'assistant_models.dart';
+import 'gemini_config.dart';
 import 'gemini_rest_client.dart';
 import 'navigation_tool_executor.dart';
 import 'offline_navigation_fallback.dart';
 
-/// Reads `GEMINI_API_KEY` from `--dart-define-from-file=env.json`.
-/// Overridable in tests; never logged or exposed in UI/errors.
+/// Resolves `GEMINI_API_KEY` (`--dart-define` / `env.json` first, otherwise the
+/// centralized shared demo key). Overridable in tests; never logged or exposed.
 final geminiApiKeyProvider = Provider<String>(
-  (ref) => const String.fromEnvironment('GEMINI_API_KEY'),
+  (ref) => GeminiConfig.effectiveApiKey,
 );
 
 /// Injectable HTTP client for [GeminiRestClient] (overridable with MockClient in tests).
@@ -115,9 +116,15 @@ class AssistantChatNotifier extends Notifier<AssistantChatState> {
     }
 
     try {
+      // Never reuse raw protocol history/thoughtSignatures from a different model.
+      final compatibleHistory =
+          state.historyModelName == GeminiRestClient.modelName
+              ? state.geminiHistory
+              : const <Map<String, dynamic>>[];
+
       final result = await client.sendMessage(
         userMessage: text,
-        history: state.geminiHistory,
+        history: compatibleHistory,
         executor: executor,
       );
 
@@ -136,6 +143,7 @@ class AssistantChatNotifier extends Notifier<AssistantChatState> {
       state = state.copyWith(
         messages: [...state.messages, assistantMsg],
         geminiHistory: result.updatedHistory,
+        historyModelName: GeminiRestClient.modelName,
         isLoading: false,
         clearError: true,
       );

@@ -60,10 +60,13 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
       (_, _) => _scrollToBottom(),
     );
 
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final bottomPadding = bottomInset > 0 ? 12.0 : 92.0;
+
     return SafeArea(
       bottom: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 92),
+        padding: EdgeInsets.fromLTRB(12, 8, 12, bottomPadding),
         child: Column(
           children: [
             _AssistantHeader(hasApiKey: hasApiKey),
@@ -230,6 +233,8 @@ class _ChatBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
     final isUser = message.source == AssistantSource.user;
     final isError = message.source == AssistantSource.systemError;
 
@@ -241,10 +246,24 @@ class _ChatBubble extends StatelessWidget {
     };
     final badgeColor = switch (message.source) {
       AssistantSource.gemini => AppTheme.seedColor,
-      AssistantSource.offlineFallback => const Color(0xFF0F766E),
-      AssistantSource.systemError => const Color(0xFFDC2626),
+      AssistantSource.offlineFallback =>
+        isDark ? const Color(0xFF2DD4BF) : const Color(0xFF0F766E),
+      AssistantSource.systemError => scheme.error,
       AssistantSource.user => Colors.transparent,
     };
+
+    final bubbleColor = isUser
+        ? AppTheme.seedColor
+        : isError
+            ? scheme.errorContainer
+            : isDark
+                ? const Color(0xFF1E293B).withValues(alpha: 0.9)
+                : Colors.white.withValues(alpha: 0.88);
+    final bubbleTextColor = isUser
+        ? Colors.white
+        : isError
+            ? scheme.onErrorContainer
+            : scheme.onSurface;
 
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -256,21 +275,17 @@ class _ChatBubble extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(22),
-            color: isUser
-                ? AppTheme.seedColor
-                : isError
-                    ? const Color(0xFFFEE2E2)
-                    : Colors.white.withValues(alpha: 0.86),
+            color: bubbleColor,
             border: isUser
                 ? null
                 : Border.all(
                     color: isError
-                        ? const Color(0xFFDC2626).withValues(alpha: 0.4)
-                        : Colors.white.withValues(alpha: 0.9),
+                        ? scheme.error.withValues(alpha: 0.45)
+                        : scheme.outlineVariant.withValues(alpha: 0.5),
                   ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
+                color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.06),
                 blurRadius: 12,
                 offset: const Offset(0, 4),
               ),
@@ -285,7 +300,7 @@ class _ChatBubble extends StatelessWidget {
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(999),
-                    color: badgeColor.withValues(alpha: 0.12),
+                    color: badgeColor.withValues(alpha: 0.14),
                   ),
                   child: Text(
                     badgeLabel,
@@ -300,11 +315,7 @@ class _ChatBubble extends StatelessWidget {
               Text(
                 message.text,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: isUser
-                          ? Colors.white
-                          : isError
-                              ? const Color(0xFF991B1B)
-                              : const Color(0xFF0F172A),
+                      color: bubbleTextColor,
                     ),
               ),
               if (message.clarificationOptions.isNotEmpty) ...[
@@ -392,7 +403,8 @@ class _StartRouteCard extends StatelessWidget {
                     Text(
                       detailText,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: const Color(0xFF334155),
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                     ),
                   ],
