@@ -176,7 +176,7 @@ void main() {
 
     await tester.tap(find.text('Asisten'));
     await tester.pumpAndSettle();
-    expect(find.text('Layar Asisten chat — belum diisi.'), findsOneWidget);
+    expect(find.text('Asisten Navigasi'), findsOneWidget);
 
     await tester.tap(find.text('Debug'));
     await tester.pumpAndSettle();
