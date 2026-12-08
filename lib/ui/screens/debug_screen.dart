@@ -333,9 +333,14 @@ class _PositionSummaryText extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Heading: ${positioning.headingDeg.toStringAsFixed(1)}° '
-          '(offset ${positioning.headingOffsetDeg.toStringAsFixed(1)}°'
-          '${positioning.hasHeadingCalibration ? '' : ' • belum dikalibrasi'})',
+          positioning.headingDeg == null
+              ? 'Heading: belum tersedia (menunggu Game Rotation Vector)'
+              : positioning.hasHeadingCalibration
+                  ? 'Heading lokal: ${positioning.headingDeg!.toStringAsFixed(1)}° '
+                      '(offset ${positioning.headingOffsetDeg.toStringAsFixed(1)}° • terkalibrasi)'
+                  : 'Heading mentah: ${positioning.headingDeg!.toStringAsFixed(1)}° '
+                      '(belum dikalibrasi'
+                      '${positioning.headingCalibrationRequiresRecalibration ? ' • perlu kalibrasi ulang sesi baru' : ''})',
         ),
         Text(
           'Panjang langkah: ${positioning.stepLengthM.toStringAsFixed(2)} m '

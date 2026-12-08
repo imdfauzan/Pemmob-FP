@@ -51,16 +51,37 @@ class PositioningNotifier extends Notifier<PositioningState> {
   Future<void> _loadSavedCalibration() async {
     try {
       final stored = await ref.read(calibrationStorageProvider).load();
+      // Preserve physical step length across sessions, but NEVER treat an old
+      // session's heading offset as valid because TYPE_GAME_ROTATION_VECTOR has
+      // an arbitrary session-scoped horizontal yaw origin.
+      final hadOldHeadingOffset = stored.headingOffsetDeg != null;
       state = state.copyWith(
         stepLengthM: stored.stepLengthM ?? state.stepLengthM,
         hasStepCalibration: stored.stepLengthM != null,
-        headingOffsetDeg: stored.headingOffsetDeg ?? state.headingOffsetDeg,
-        hasHeadingCalibration: stored.headingOffsetDeg != null,
+        headingCalibrationRequiresRecalibration:
+            state.hasHeadingCalibration
+                ? false
+                : (hadOldHeadingOffset ||
+                    state.headingCalibrationRequiresRecalibration),
         calibrationLoaded: true,
       );
     } catch (_) {
       state = state.copyWith(calibrationLoaded: true);
     }
+  }
+
+  /// Invalidates session-scoped heading calibration and clears stale yaw when
+  /// the app pauses/backgrounds and sensor hardware listeners are unregistered.
+  void onHeadingSessionInterrupted() {
+    final wasCalibrated = state.hasHeadingCalibration;
+    if (!wasCalibrated && !state.hasLiveYaw) return;
+    state = state.copyWith(
+      clearLatestYaw: true,
+      headingOffsetDeg: wasCalibrated ? 0.0 : state.headingOffsetDeg,
+      hasHeadingCalibration: false,
+      headingCalibrationRequiresRecalibration:
+          wasCalibrated || state.headingCalibrationRequiresRecalibration,
+    );
   }
 
   /// Updates latest raw yaw from `TYPE_GAME_ROTATION_VECTOR`.
@@ -190,6 +211,7 @@ class PositioningNotifier extends Notifier<PositioningState> {
             router: router,
             position: pos,
             headingDeg: state.headingDeg,
+            hasHeadingCalibration: state.hasHeadingCalibration,
             destination: dest,
             requiredTransitionKind: selection.requiredTransitionKind,
           );
@@ -241,8 +263,10 @@ class PositioningNotifier extends Notifier<PositioningState> {
     }
     final offset = PositioningMath.computeHeadingOffset(yaw);
     state = state.copyWith(
+      latestYawGameDeg: yaw,
       headingOffsetDeg: offset,
       hasHeadingCalibration: true,
+      headingCalibrationRequiresRecalibration: false,
     );
     await ref.read(calibrationStorageProvider).saveHeadingOffset(offset);
     return true;
@@ -315,6 +339,7 @@ class PositioningNotifier extends Notifier<PositioningState> {
       hasStepCalibration: false,
       headingOffsetDeg: 0.0,
       hasHeadingCalibration: false,
+      headingCalibrationRequiresRecalibration: false,
       stepCalibration: const StepCalibrationSession(),
     );
     await ref.read(calibrationStorageProvider).clear();
@@ -360,14 +385,15 @@ class PositioningNotifier extends Notifier<PositioningState> {
     );
   }
 
-  /// Advances user position by one dead-reckoning step along current [headingDeg].
+  /// Advances user position by one dead-reckoning step along current live heading.
   void onStepDetected(CorridorBounds corridor) {
     final pos = state.position;
-    if (pos == null) return;
+    final heading = state.headingDeg;
+    if (pos == null || heading == null) return;
     final next = PositioningMath.applyDeadReckoningStep(
       x: pos.x,
       y: pos.y,
-      headingDeg: state.headingDeg,
+      headingDeg: heading,
       stepLengthM: state.stepLengthM,
       corridor: corridor,
     );
@@ -429,6 +455,12 @@ final positioningSensorBridgeProvider = Provider.autoDispose<void>((ref) {
   final active = ref.watch(positioningSensorsNeededProvider);
   final notifier = ref.read(positioningProvider.notifier);
 
+  ref.listen<bool>(isAppResumedProvider, (prev, next) {
+    if (prev == true && next == false) {
+      notifier.onHeadingSessionInterrupted();
+    }
+  });
+
   void pauseBarometerSafely() {
     Future.microtask(() {
       try {
@@ -484,6 +516,9 @@ class FinderGuidance {
     required this.arrowAngleDeg,
     required this.remainingWalkDistanceM,
     required this.remainingCorridorDistanceM,
+    required this.isHeadingValid,
+    required this.hasHeadingCalibration,
+    required this.hasLiveYaw,
     required this.isAligned,
     required this.hasArrived,
     required this.needsFloorChange,
@@ -497,8 +532,9 @@ class FinderGuidance {
   final RouteResult route;
   final BuildingNode nextWaypoint;
 
-  /// Relative turn angle in `[-180, 180)` degrees.
-  final double arrowAngleDeg;
+  /// Relative turn angle in `[-180, 180)` degrees, or `null` when heading is
+  /// uncalibrated or lacks a live yaw reading.
+  final double? arrowAngleDeg;
 
   /// Remaining walking distance in meters (lift/stairs weights excluded).
   final double remainingWalkDistanceM;
@@ -506,7 +542,13 @@ class FinderGuidance {
   /// Remaining horizontal corridor distance to destination on destination floor.
   final double remainingCorridorDistanceM;
 
-  /// True when `|arrowAngleDeg| < 15°`.
+  /// True ONLY when heading was calibrated in the current session AND a live
+  /// yaw sample has been received.
+  final bool isHeadingValid;
+  final bool hasHeadingCalibration;
+  final bool hasLiveYaw;
+
+  /// True ONLY when [isHeadingValid] is true and `|arrowAngleDeg| < 15°`.
   final bool isAligned;
 
   /// True when on destination floor and remaining corridor distance <= 2.0 m.
@@ -547,6 +589,7 @@ final finderGuidanceProvider = Provider<FinderGuidance?>((ref) {
     router: router,
     position: pos,
     headingDeg: positioning.headingDeg,
+    hasHeadingCalibration: positioning.hasHeadingCalibration,
     destination: destination,
     requiredTransitionKind: selection.requiredTransitionKind,
   );
@@ -571,8 +614,9 @@ FinderGuidance? computeFinderGuidance({
   required BuildingData building,
   required AStarRouter router,
   required UserPosition position,
-  required double headingDeg,
+  required double? headingDeg,
   required BuildingNode destination,
+  bool hasHeadingCalibration = true,
   EdgeKind? requiredTransitionKind,
 }) {
   final route = router.findRouteFromPosition(
@@ -653,18 +697,24 @@ FinderGuidance? computeFinderGuidance({
     }
   }
 
-  final arrowAngleDeg = PositioningMath.computeArrowAngleDeg(
-    fromX: position.x,
-    fromY: position.y,
-    toX: nextWaypoint.x,
-    toY: nextWaypoint.y,
-    headingDeg: headingDeg,
-  );
-  final isAligned =
+  final hasLiveYaw = headingDeg != null && headingDeg.isFinite;
+  final isHeadingValid = hasHeadingCalibration && hasLiveYaw;
+
+  final double? arrowAngleDeg = isHeadingValid
+      ? PositioningMath.computeArrowAngleDeg(
+          fromX: position.x,
+          fromY: position.y,
+          toX: nextWaypoint.x,
+          toY: nextWaypoint.y,
+          headingDeg: headingDeg,
+        )
+      : null;
+  final isAligned = isHeadingValid &&
+      arrowAngleDeg != null &&
       arrowAngleDeg.abs() < PositioningMath.alignmentThresholdDeg;
 
   final travelDirX = destination.x - position.x;
-  final doorSide = hasArrived
+  final doorSide = (hasArrived && isHeadingValid)
       ? PositioningMath.determineDoorSide(
           doorY: destination.y,
           headingDeg: headingDeg,
@@ -679,6 +729,9 @@ FinderGuidance? computeFinderGuidance({
     arrowAngleDeg: arrowAngleDeg,
     remainingWalkDistanceM: totalRemainingWalk,
     remainingCorridorDistanceM: remainingCorridorDist,
+    isHeadingValid: isHeadingValid,
+    hasHeadingCalibration: hasHeadingCalibration,
+    hasLiveYaw: hasLiveYaw,
     isAligned: isAligned,
     hasArrived: hasArrived,
     needsFloorChange: needsFloorChange,

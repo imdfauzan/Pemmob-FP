@@ -45,7 +45,20 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
       return;
     }
 
-    final raw = guidance.arrowAngleDeg;
+    if (!guidance.isHeadingValid || guidance.arrowAngleDeg == null) {
+      _lastRawAngleDeg = null;
+      if (guidance.hasArrived) {
+        if (!_isHapticLatched) {
+          _isHapticLatched = true;
+          HapticFeedback.mediumImpact();
+        }
+      } else {
+        _isHapticLatched = false;
+      }
+      return;
+    }
+
+    final raw = guidance.arrowAngleDeg!;
     if (_lastRawAngleDeg == null) {
       _unwrappedAngleDeg = raw;
     } else {
@@ -56,8 +69,7 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
 
     final absAngle = raw.abs();
     if (!_isHapticLatched &&
-        (absAngle < PositioningMath.alignmentThresholdDeg ||
-            guidance.hasArrived)) {
+        (guidance.isAligned || guidance.hasArrived)) {
       _isHapticLatched = true;
       HapticFeedback.mediumImpact();
     } else if (_isHapticLatched &&
@@ -106,8 +118,15 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
           );
         }
 
-        final isGreen = guidance.isAligned || guidance.hasArrived;
-        final accentColor = guidance.isWaitingForFloorChange
+        final isGreen =
+            (guidance.isHeadingValid && guidance.isAligned) ||
+            guidance.hasArrived;
+        final needsHeadingCalibration =
+            !guidance.hasArrived &&
+            !guidance.isWaitingForFloorChange &&
+            !guidance.isHeadingValid;
+        final accentColor = (guidance.isWaitingForFloorChange ||
+                needsHeadingCalibration)
             ? const Color(0xFFD97706)
             : isGreen
                 ? _alignedGreen
@@ -159,6 +178,7 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
                   accentColor: accentColor,
                   hasArrived: guidance.hasArrived,
                   isWaitingForFloorChange: guidance.isWaitingForFloorChange,
+                  isHeadingValid: guidance.isHeadingValid,
                   isAligned: guidance.isAligned,
                   doorSide: guidance.doorSide,
                 ),
@@ -166,10 +186,37 @@ class _FinderScreenState extends ConsumerState<FinderScreen> {
                 _DistanceAndInstructionCard(
                   guidance: guidance,
                   accentColor: accentColor,
+                  requiresRecalibration:
+                      positioning.headingCalibrationRequiresRecalibration,
+                  isHeadingSensorUnavailable:
+                      availability?.gameRotationVector == false,
                   onConfirmFloorChange: guidance.isWaitingForFloorChange
                       ? () => ref
                           .read(positioningProvider.notifier)
                           .applyManualFloorChange(guidance.destination.floor)
+                      : null,
+                  onCalibrateNow: (!guidance.isHeadingValid &&
+                          guidance.hasLiveYaw)
+                      ? () async {
+                          final ok = await ref
+                              .read(positioningProvider.notifier)
+                              .calibrateHeadingFacingEast();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                ok
+                                    ? 'Arah dikalibrasi (hadap Tangga 1 / +X = 90°).'
+                                    : 'Menunggu pembacaan Game Rotation Vector.',
+                              ),
+                            ),
+                          );
+                        }
+                      : null,
+                  onOpenDebugCalibration: !guidance.isHeadingValid
+                      ? () => ref
+                          .read(selectedTabProvider.notifier)
+                          .select(AppTab.debug)
                       : null,
                 ),
                 const SizedBox(height: 12),
@@ -441,6 +488,7 @@ class _PrecisionArrowDial extends StatelessWidget {
     required this.accentColor,
     required this.hasArrived,
     required this.isWaitingForFloorChange,
+    required this.isHeadingValid,
     required this.isAligned,
     required this.doorSide,
   });
@@ -449,6 +497,7 @@ class _PrecisionArrowDial extends StatelessWidget {
   final Color accentColor;
   final bool hasArrived;
   final bool isWaitingForFloorChange;
+  final bool isHeadingValid;
   final bool isAligned;
   final DoorSide? doorSide;
 
@@ -497,22 +546,29 @@ class _PrecisionArrowDial extends StatelessWidget {
                       size: 112,
                       color: accentColor,
                     )
-                  : TweenAnimationBuilder<double>(
-                      tween: Tween<double>(end: targetAngleDeg),
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, angleDeg, child) {
-                        return Transform.rotate(
-                          angle: angleDeg * math.pi / 180.0,
-                          child: child,
-                        );
-                      },
-                      child: Icon(
-                        Icons.arrow_upward_rounded,
-                        size: 120,
-                        color: accentColor,
-                      ),
-                    ),
+                  : !isHeadingValid
+                      ? Icon(
+                          Icons.explore_off_rounded,
+                          size: 104,
+                          color: accentColor,
+                        )
+                      : TweenAnimationBuilder<double>(
+                          tween: Tween<double>(end: targetAngleDeg),
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          builder: (context, angleDeg, child) {
+                            return Transform.rotate(
+                              key: const ValueKey<String>('finder_arrow_transform'),
+                              angle: angleDeg * math.pi / 180.0,
+                              child: child,
+                            );
+                          },
+                          child: Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 120,
+                            color: accentColor,
+                          ),
+                        ),
         ),
       ),
     );
@@ -523,12 +579,20 @@ class _DistanceAndInstructionCard extends StatelessWidget {
   const _DistanceAndInstructionCard({
     required this.guidance,
     required this.accentColor,
+    required this.requiresRecalibration,
+    required this.isHeadingSensorUnavailable,
     this.onConfirmFloorChange,
+    this.onCalibrateNow,
+    this.onOpenDebugCalibration,
   });
 
   final FinderGuidance guidance;
   final Color accentColor;
+  final bool requiresRecalibration;
+  final bool isHeadingSensorUnavailable;
   final VoidCallback? onConfirmFloorChange;
+  final VoidCallback? onCalibrateNow;
+  final VoidCallback? onOpenDebugCalibration;
 
   @override
   Widget build(BuildContext context) {
@@ -543,18 +607,34 @@ class _DistanceAndInstructionCard extends StatelessWidget {
       subtitle = switch (guidance.doorSide) {
         DoorSide.left => 'Pintu berada di sebelah KIRI Anda',
         DoorSide.right => 'Pintu berada di sebelah KANAN Anda',
-        _ => 'Tujuan berada tepat di DEPAN Anda',
+        DoorSide.ahead => 'Tujuan berada tepat di DEPAN Anda',
+        null => guidance.isHeadingValid
+            ? 'Tujuan berada tepat di DEPAN Anda'
+            : 'Anda tiba di area tujuan. Kalibrasi arah untuk petunjuk sisi pintu.',
       };
     } else if (guidance.isWaitingForFloorChange &&
         guidance.floorChangeInstruction != null) {
       headline = guidance.floorChangeInstruction!;
       subtitle =
           'Menunggu deteksi barometer atau konfirmasi manual pindah lantai.';
+    } else if (!guidance.isHeadingValid) {
+      if (isHeadingSensorUnavailable) {
+        headline = 'Sensor arah tidak tersedia';
+        subtitle =
+            'Perangkat tidak memiliki Game Rotation Vector — panah arah tidak aktif.';
+      } else {
+        headline = 'Kalibrasi arah diperlukan';
+        subtitle = requiresRecalibration
+            ? 'Acuan arah sesi sebelumnya tidak dipakai ulang. Hadapkan tepi atas HP datar (layar ke atas) ke Tangga 1 (+X), lalu kalibrasi ulang.'
+            : !guidance.hasLiveYaw
+                ? 'Menunggu pembacaan sensor arah. Hadapkan tepi atas HP datar (layar ke atas) ke Tangga 1 (+X) lalu kalibrasi di Debug.'
+                : 'Hadapkan tepi atas HP datar (layar ke atas) ke Tangga 1 (+X), lalu tekan Kalibrasi Arah Sekarang.';
+      }
     } else if (guidance.floorChangeInstruction != null) {
       headline = guidance.floorChangeInstruction!;
-      subtitle = _turnInstruction(guidance.arrowAngleDeg);
+      subtitle = _turnInstruction(guidance.arrowAngleDeg!);
     } else {
-      headline = _turnInstruction(guidance.arrowAngleDeg);
+      headline = _turnInstruction(guidance.arrowAngleDeg!);
       final wpLabel = guidance.nextWaypoint.name ??
           'Koridor Lt. ${guidance.nextWaypoint.floor}';
       subtitle = 'Titik berikutnya: $wpLabel';
@@ -599,6 +679,34 @@ class _DistanceAndInstructionCard extends StatelessWidget {
                       : Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
+          if (!guidance.hasArrived &&
+              !guidance.isWaitingForFloorChange &&
+              !guidance.isHeadingValid &&
+              !isHeadingSensorUnavailable) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                if (onCalibrateNow != null)
+                  FilledButton.icon(
+                    onPressed: onCalibrateNow,
+                    icon: const Icon(Icons.explore_rounded),
+                    label: const Text(
+                      'Kalibrasi Arah (+X)',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                if (onOpenDebugCalibration != null)
+                  OutlinedButton.icon(
+                    onPressed: onOpenDebugCalibration,
+                    icon: const Icon(Icons.tune_rounded),
+                    label: const Text('Buka Kalibrasi'),
+                  ),
+              ],
+            ),
+          ],
           if (onConfirmFloorChange != null) ...[
             const SizedBox(height: 12),
             FilledButton.tonalIcon(
@@ -739,8 +847,10 @@ class _FinderDebugSimBar extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Debug Finder • Heading ${positioning.headingDeg.toStringAsFixed(1)}° '
-            '• Sudut ${guidance.arrowAngleDeg.toStringAsFixed(1)}° '
+            'Debug Finder • Heading '
+            '${positioning.headingDeg != null ? '${positioning.headingDeg!.toStringAsFixed(1)}°' : '--'} '
+            '• Sudut '
+            '${guidance.arrowAngleDeg != null ? '${guidance.arrowAngleDeg!.toStringAsFixed(1)}°' : '--'} '
             '• Koridor ${guidance.remainingCorridorDistanceM.toStringAsFixed(1)} m',
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,

@@ -5,6 +5,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import android.view.Surface
+import android.view.WindowManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -16,7 +19,7 @@ import kotlin.math.sqrt
  * Listeners are only registered while Flutter actively listens and the Activity is resumed.
  */
 class SensorChannelManager(
-    context: Context,
+    private val context: Context,
     messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler {
 
@@ -155,18 +158,26 @@ class SensorChannelManager(
 
     private fun computeOrientationDeg(values: FloatArray): Triple<Double, Double, Double> {
         val rotationMatrix = FloatArray(9)
-        val orientation = FloatArray(3)
         SensorManager.getRotationMatrixFromVector(rotationMatrix, values)
-        SensorManager.getOrientation(rotationMatrix, orientation)
-        val azimuthDeg = normalizeDegrees(Math.toDegrees(orientation[0].toDouble()))
-        val pitchDeg = Math.toDegrees(orientation[1].toDouble())
-        val rollDeg = Math.toDegrees(orientation[2].toDouble())
-        return Triple(azimuthDeg, pitchDeg, rollDeg)
+        val remapped = OrientationMath.remapRotationMatrixForDisplay(
+            rotationMatrix,
+            currentDisplayRotation(),
+        )
+        return OrientationMath.extractOrientationDeg(remapped)
     }
 
-    private fun normalizeDegrees(deg: Double): Double {
-        val mod = deg % 360.0
-        return if (mod < 0.0) mod + 360.0 else mod
+    @Suppress("DEPRECATION")
+    private fun currentDisplayRotation(): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display.rotation
+            } else {
+                val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+            }
+        } catch (_: Throwable) {
+            Surface.ROTATION_0
+        }
     }
 
     private inner class SensorStreamHandler(

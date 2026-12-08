@@ -195,12 +195,13 @@ void main() {
     expect(find.text('Panduan Awal NavBuilding (1/3)'), findsNothing);
     expect(onboardingStorage.completed, isTrue);
 
-    // Saved valid calibration must NOT be overwritten by skipping onboarding.
+    // Saved valid step length must NOT be overwritten by skipping onboarding,
+    // while stale previous-session heading offset must require fresh calibration.
     final posState = container.read(positioningProvider);
     expect(posState.stepLengthM, closeTo(0.72, 1e-6));
-    expect(posState.headingOffsetDeg, closeTo(15.0, 1e-6));
     expect(posState.hasStepCalibration, isTrue);
-    expect(posState.hasHeadingCalibration, isTrue);
+    expect(posState.hasHeadingCalibration, isFalse);
+    expect(posState.headingCalibrationRequiresRecalibration, isTrue);
     expect(calibrationStorage.saveCalled, isFalse);
   });
 
@@ -338,7 +339,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Step detector tidak tersedia'), findsOneWidget);
-    expect(find.textContaining('Sensor arah'), findsOneWidget);
+    expect(find.textContaining('Sensor arah'), findsAtLeastNWidgets(1));
+    expect(find.text('Sensor arah tidak tersedia'), findsOneWidget);
 
     await tester.scrollUntilVisible(find.text('Koreksi Lantai Manual'), 200);
     await tester.pumpAndSettle();

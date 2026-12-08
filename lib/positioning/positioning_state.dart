@@ -59,6 +59,7 @@ class PositioningState {
     this.position,
     this.headingOffsetDeg = 0.0,
     this.hasHeadingCalibration = false,
+    this.headingCalibrationRequiresRecalibration = false,
     this.stepLengthM = PositioningMath.defaultStepLengthM,
     this.hasStepCalibration = false,
     this.latestYawGameDeg,
@@ -73,6 +74,11 @@ class PositioningState {
   final UserPosition? position;
   final double headingOffsetDeg;
   final bool hasHeadingCalibration;
+
+  /// True when an earlier session had a saved heading offset or the app was
+  /// backgrounded, so the Game Rotation Vector reference may have changed and
+  /// heading must be recalibrated before trusting alignment.
+  final bool headingCalibrationRequiresRecalibration;
   final double stepLengthM;
   final bool hasStepCalibration;
   final double? latestYawGameDeg;
@@ -83,20 +89,36 @@ class PositioningState {
   final StepCalibrationSession stepCalibration;
   final bool calibrationLoaded;
 
-  /// Effective heading in `[0.0, 360.0)` degrees.
-  double get headingDeg {
-    final yaw = latestYawGameDeg ?? 0.0;
+  /// True when a finite live yaw sample has been received from Game Rotation Vector.
+  bool get hasLiveYaw =>
+      latestYawGameDeg != null && latestYawGameDeg!.isFinite;
+
+  /// True ONLY when heading was calibrated in the current active sensor session
+  /// AND a live yaw reading is available.
+  bool get isHeadingValid => hasHeadingCalibration && hasLiveYaw;
+
+  /// Effective local heading in `[0.0, 360.0)` when a live yaw reading exists,
+  /// or `null` if no yaw reading has arrived yet (never defaults `null` to `0°`).
+  double? get headingDeg {
+    final yaw = latestYawGameDeg;
+    if (yaw == null || !yaw.isFinite) return null;
     return PositioningMath.computeHeading(yaw, headingOffsetDeg);
   }
+
+  /// Calibrated local heading in `[0.0, 360.0)`, or `null` when heading is
+  /// uncalibrated or lacks a live yaw reading.
+  double? get calibratedHeadingDeg => isHeadingValid ? headingDeg : null;
 
   PositioningState copyWith({
     UserPosition? position,
     bool clearPosition = false,
     double? headingOffsetDeg,
     bool? hasHeadingCalibration,
+    bool? headingCalibrationRequiresRecalibration,
     double? stepLengthM,
     bool? hasStepCalibration,
     double? latestYawGameDeg,
+    bool clearLatestYaw = false,
     double? latestPressureHpa,
     double? smoothedPressureHpa,
     bool clearSmoothedPressure = false,
@@ -111,9 +133,13 @@ class PositioningState {
       headingOffsetDeg: headingOffsetDeg ?? this.headingOffsetDeg,
       hasHeadingCalibration:
           hasHeadingCalibration ?? this.hasHeadingCalibration,
+      headingCalibrationRequiresRecalibration:
+          headingCalibrationRequiresRecalibration ??
+              this.headingCalibrationRequiresRecalibration,
       stepLengthM: stepLengthM ?? this.stepLengthM,
       hasStepCalibration: hasStepCalibration ?? this.hasStepCalibration,
-      latestYawGameDeg: latestYawGameDeg ?? this.latestYawGameDeg,
+      latestYawGameDeg:
+          clearLatestYaw ? null : (latestYawGameDeg ?? this.latestYawGameDeg),
       latestPressureHpa: latestPressureHpa ?? this.latestPressureHpa,
       smoothedPressureHpa: clearSmoothedPressure
           ? null

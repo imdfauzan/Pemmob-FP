@@ -180,9 +180,11 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                     if (showUserMarker)
                       _buildUserPositionMarker(
                         position: userPosition,
-                        mapBearingDeg: converter.localHeadingToMapBearingDeg(
-                          positioning.headingDeg,
-                        ),
+                        mapBearingDeg: positioning.isHeadingValid
+                            ? converter.localHeadingToMapBearingDeg(
+                                positioning.headingDeg!,
+                              )
+                            : null,
                         point: converter.toLatLng(
                           userPosition.x,
                           userPosition.y,
@@ -376,7 +378,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
   Marker _buildUserPositionMarker({
     required UserPosition position,
-    required double mapBearingDeg,
+    required double? mapBearingDeg,
     required LatLng point,
   }) {
     return Marker(
@@ -398,14 +400,15 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                 color: AppTheme.seedColor.withValues(alpha: 0.22),
               ),
             ),
-            Transform.rotate(
-              angle: mapBearingDeg * math.pi / 180.0,
-              child: const Icon(
-                Icons.navigation_rounded,
-                size: 20,
-                color: AppTheme.seedColor,
+            if (mapBearingDeg != null)
+              Transform.rotate(
+                angle: mapBearingDeg * math.pi / 180.0,
+                child: const Icon(
+                  Icons.navigation_rounded,
+                  size: 20,
+                  color: AppTheme.seedColor,
+                ),
               ),
-            ),
             Container(
               width: 12,
               height: 12,
