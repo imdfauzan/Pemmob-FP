@@ -113,7 +113,7 @@ abstract final class PositioningMath {
     return mapMatch(x: nextX, y: nextY, corridor: corridor);
   }
 
-  /// Euclidean distance between two 2D local points in meters.
+
   static double distance2D(double x1, double y1, double x2, double y2) {
     final dx = x2 - x1;
     final dy = y2 - y1;

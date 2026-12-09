@@ -27,22 +27,13 @@ class SensorChannelManager(
         context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
     private val controlChannel = MethodChannel(messenger, CHANNEL_CONTROL)
-    private val streamHandlers: List<Pair<EventChannel, SensorStreamHandler>>
+    private val streamHandlers: List<Pair<EventChannel, ManagedSensorStreamHandler>>
 
     init {
         controlChannel.setMethodCallHandler(this)
 
         streamHandlers = listOf(
-            EventChannel(messenger, CHANNEL_STEP_DETECTOR) to SensorStreamHandler(
-                sensorType = Sensor.TYPE_STEP_DETECTOR,
-                samplingPeriodUs = SensorManager.SENSOR_DELAY_FASTEST,
-                mapper = { event ->
-                    mapOf(
-                        "timestampNs" to event.timestamp,
-                        "value" to (event.values.firstOrNull()?.toDouble() ?: 1.0),
-                    )
-                },
-            ),
+            EventChannel(messenger, CHANNEL_STEP_DETECTOR) to StepDetectorStreamHandler(),
             EventChannel(messenger, CHANNEL_GAME_ROTATION_VECTOR) to SensorStreamHandler(
                 sensorType = Sensor.TYPE_GAME_ROTATION_VECTOR,
                 samplingPeriodUs = SensorManager.SENSOR_DELAY_GAME,
@@ -180,11 +171,176 @@ class SensorChannelManager(
         }
     }
 
+    private interface ManagedSensorStreamHandler : EventChannel.StreamHandler {
+        fun registerIfListening()
+        fun unregister()
+    }
+
+    /**
+     * Dual-mode step detector:
+     * - Primary: Android hardware [Sensor.TYPE_STEP_DETECTOR] registered with
+     *   `maxReportLatencyUs = 0` to prevent FIFO batching delays.
+     * - Fallback: lightweight [Sensor.TYPE_ACCELEROMETER] peak detector that
+     *   activates automatically if the hardware step detector has been silent
+     *   for > 1.5 s (common when holding a phone flat in front of the chest
+     *   while walking indoors on Xiaomi/HyperOS). Whenever hardware steps fire,
+     *   fallback is suppressed to prevent double counting.
+     */
+    private inner class StepDetectorStreamHandler :
+        ManagedSensorStreamHandler,
+        SensorEventListener {
+
+        private var eventSink: EventChannel.EventSink? = null
+        private var isRegistered = false
+        private var lastHardwareStepNs: Long = 0L
+        private var lastEmittedStepNs: Long = 0L
+
+        // Low-pass gravity estimate and hysteresis peak state for accel fallback.
+        private var gravityInitialized = false
+        private var gx = 0.0
+        private var gy = 0.0
+        private var gz = 0.0
+        private var wasAbovePeak = false
+
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+            unregister()
+            eventSink = events
+            registerIfListening()
+        }
+
+        override fun onCancel(arguments: Any?) {
+            unregister()
+            eventSink = null
+        }
+
+        override fun registerIfListening() {
+            val sink = eventSink ?: return
+            if (isRegistered) return
+
+            val hwStep = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+            val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            if (hwStep == null && accel == null) {
+                sink.error(
+                    "SENSOR_UNAVAILABLE",
+                    "Neither TYPE_STEP_DETECTOR nor TYPE_ACCELEROMETER is available.",
+                    null,
+                )
+                return
+            }
+
+            gravityInitialized = false
+            wasAbovePeak = false
+            var anyRegistered = false
+            if (hwStep != null) {
+                anyRegistered = sensorManager.registerListener(
+                    this,
+                    hwStep,
+                    SensorManager.SENSOR_DELAY_UI,
+                    0,
+                ) || anyRegistered
+            }
+            if (accel != null) {
+                anyRegistered = sensorManager.registerListener(
+                    this,
+                    accel,
+                    SensorManager.SENSOR_DELAY_GAME,
+                    0,
+                ) || anyRegistered
+            }
+            if (!anyRegistered) {
+                sink.error(
+                    "SENSOR_REGISTER_FAILED",
+                    "Failed to register step detector listeners.",
+                    null,
+                )
+                return
+            }
+            isRegistered = true
+        }
+
+        override fun unregister() {
+            if (!isRegistered) return
+            sensorManager.unregisterListener(this)
+            isRegistered = false
+            gravityInitialized = false
+            wasAbovePeak = false
+        }
+
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null) return
+            val sink = eventSink ?: return
+            val ts = event.timestamp
+
+            when (event.sensor.type) {
+                Sensor.TYPE_STEP_DETECTOR -> {
+                    lastHardwareStepNs = ts
+                    if (ts - lastEmittedStepNs >= MIN_STEP_INTERVAL_NS) {
+                        lastEmittedStepNs = ts
+                        sink.success(
+                            mapOf(
+                                "timestampNs" to ts,
+                                "value" to (event.values.firstOrNull()?.toDouble() ?: 1.0),
+                            ),
+                        )
+                    }
+                }
+                Sensor.TYPE_ACCELEROMETER -> {
+                    val ax = event.values.getOrElse(0) { 0f }.toDouble()
+                    val ay = event.values.getOrElse(1) { 0f }.toDouble()
+                    val az = event.values.getOrElse(2) { 0f }.toDouble()
+                    if (!gravityInitialized) {
+                        gx = ax
+                        gy = ay
+                        gz = az
+                        gravityInitialized = true
+                        return
+                    }
+                    val alpha = 0.85
+                    gx = alpha * gx + (1.0 - alpha) * ax
+                    gy = alpha * gy + (1.0 - alpha) * ay
+                    gz = alpha * gz + (1.0 - alpha) * az
+
+                    val lx = ax - gx
+                    val ly = ay - gy
+                    val lz = az - gz
+                    val linearMag = sqrt(lx * lx + ly * ly + lz * lz)
+
+                    // Suppress fallback while hardware step detector is actively firing.
+                    val hwActiveRecently =
+                        lastHardwareStepNs > 0L && (ts - lastHardwareStepNs) < HW_SUPPRESS_NS
+                    if (hwActiveRecently) {
+                        wasAbovePeak = false
+                        return
+                    }
+
+                    if (!wasAbovePeak && linearMag >= ACCEL_STEP_HIGH_THRESHOLD) {
+                        wasAbovePeak = true
+                        if (ts - lastEmittedStepNs >= MIN_STEP_INTERVAL_NS) {
+                            lastEmittedStepNs = ts
+                            sink.success(
+                                mapOf(
+                                    "timestampNs" to ts,
+                                    "value" to 1.0,
+                                ),
+                            )
+                        }
+                    } else if (wasAbovePeak && linearMag <= ACCEL_STEP_LOW_THRESHOLD) {
+                        wasAbovePeak = false
+                    }
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            // No-op.
+        }
+    }
+
     private inner class SensorStreamHandler(
         private val sensorType: Int,
         private val samplingPeriodUs: Int,
         private val mapper: (SensorEvent) -> Map<String, Any>,
-    ) : EventChannel.StreamHandler, SensorEventListener {
+    ) : ManagedSensorStreamHandler, SensorEventListener {
 
         private var eventSink: EventChannel.EventSink? = null
         private var isRegistered = false
@@ -200,7 +356,7 @@ class SensorChannelManager(
             eventSink = null
         }
 
-        fun registerIfListening() {
+        override fun registerIfListening() {
             val sink = eventSink ?: return
             if (isRegistered) return
 
@@ -226,7 +382,7 @@ class SensorChannelManager(
             isRegistered = true
         }
 
-        fun unregister() {
+        override fun unregister() {
             if (!isRegistered) return
             sensorManager.unregisterListener(this)
             isRegistered = false
@@ -243,6 +399,10 @@ class SensorChannelManager(
     }
 
     companion object {
+        private const val MIN_STEP_INTERVAL_NS = 330_000_000L // 330 ms
+        private const val HW_SUPPRESS_NS = 1_500_000_000L // 1.5 s
+        private const val ACCEL_STEP_HIGH_THRESHOLD = 1.25 // m/s^2 linear accel peak
+        private const val ACCEL_STEP_LOW_THRESHOLD = 0.55 // m/s^2 hysteresis reset
         private const val CHANNEL_CONTROL = "com.fauzan.navbuilding/sensors/control"
         private const val CHANNEL_STEP_DETECTOR = "com.fauzan.navbuilding/sensors/step_detector"
         private const val CHANNEL_GAME_ROTATION_VECTOR =

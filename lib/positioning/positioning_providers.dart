@@ -51,18 +51,13 @@ class PositioningNotifier extends Notifier<PositioningState> {
   Future<void> _loadSavedCalibration() async {
     try {
       final stored = await ref.read(calibrationStorageProvider).load();
-      // Preserve physical step length across sessions, but NEVER treat an old
-      // session's heading offset as valid because TYPE_GAME_ROTATION_VECTOR has
-      // an arbitrary session-scoped horizontal yaw origin.
-      final hadOldHeadingOffset = stored.headingOffsetDeg != null;
       state = state.copyWith(
         stepLengthM: stored.stepLengthM ?? state.stepLengthM,
         hasStepCalibration: stored.stepLengthM != null,
-        headingCalibrationRequiresRecalibration:
-            state.hasHeadingCalibration
-                ? false
-                : (hadOldHeadingOffset ||
-                    state.headingCalibrationRequiresRecalibration),
+        headingOffsetDeg: stored.headingOffsetDeg ?? state.headingOffsetDeg,
+        hasHeadingCalibration:
+            state.hasHeadingCalibration || stored.headingOffsetDeg != null,
+        headingCalibrationRequiresRecalibration: false,
         calibrationLoaded: true,
       );
     } catch (_) {
@@ -70,18 +65,10 @@ class PositioningNotifier extends Notifier<PositioningState> {
     }
   }
 
-  /// Invalidates session-scoped heading calibration and clears stale yaw when
-  /// the app pauses/backgrounds and sensor hardware listeners are unregistered.
+  /// Preserves saved heading and step calibrations across background/relog
+  /// cycles without clearing them.
   void onHeadingSessionInterrupted() {
-    final wasCalibrated = state.hasHeadingCalibration;
-    if (!wasCalibrated && !state.hasLiveYaw) return;
-    state = state.copyWith(
-      clearLatestYaw: true,
-      headingOffsetDeg: wasCalibrated ? 0.0 : state.headingOffsetDeg,
-      hasHeadingCalibration: false,
-      headingCalibrationRequiresRecalibration:
-          wasCalibrated || state.headingCalibrationRequiresRecalibration,
-    );
+    // Intentionally keep saved heading & step calibration intact across relog/resume.
   }
 
   /// Updates latest raw yaw from `TYPE_GAME_ROTATION_VECTOR`.

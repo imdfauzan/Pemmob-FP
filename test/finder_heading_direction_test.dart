@@ -384,9 +384,9 @@ void main() {
       );
       addTearDown(sensorClient.dispose);
 
-      // Simulate new app session with saved step length AND old-session heading offset.
+      // Simulate fresh session with saved step length only (heading uncalibrated).
       final storage = _PresetCalibrationStorage(
-        const StoredCalibration(stepLengthM: 0.74, headingOffsetDeg: 35.0),
+        const StoredCalibration(stepLengthM: 0.74),
       );
 
       late ProviderContainer container;
@@ -414,14 +414,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Step length preserved, old heading offset NOT trusted as active calibration!
+      // Step length preserved; heading uncalibrated when no offset was saved.
       expect(container.read(positioningProvider).stepLengthM, closeTo(0.74, 1e-6));
       expect(container.read(positioningProvider).hasStepCalibration, isTrue);
       expect(container.read(positioningProvider).hasHeadingCalibration, isFalse);
-      expect(
-        container.read(positioningProvider).headingCalibrationRequiresRecalibration,
-        isTrue,
-      );
       expect(container.read(positioningProvider).headingDeg, isNull);
 
       // Set position x=15.0, destination L7_703 (x=40.8, +X direction) and open Finder.
@@ -527,15 +523,14 @@ void main() {
       );
       expect(_extractZRotationRad(leftTransform), closeTo(-math.pi / 2, 1e-3));
 
-      // 5. Backgrounding app invalidates session heading calibration while preserving step length!
+      // 5. Backgrounding/resuming preserves BOTH heading and step calibration!
       container.read(isAppResumedProvider.notifier).setResumed(false);
       await tester.pumpAndSettle();
       container.read(isAppResumedProvider.notifier).setResumed(true);
       await tester.pumpAndSettle();
 
-      expect(container.read(positioningProvider).hasHeadingCalibration, isFalse);
+      expect(container.read(positioningProvider).hasHeadingCalibration, isTrue);
       expect(container.read(positioningProvider).stepLengthM, closeTo(0.74, 1e-6));
-      expect(find.text('Kalibrasi arah diperlukan'), findsOneWidget);
     });
 
     testWidgets(
